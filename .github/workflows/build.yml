@@ -80,8 +80,8 @@ jobs:
           echo "ANDROID_NDK_HOME=/opt/android-ndk-r26d" >> "$GITHUB_ENV"
 
       - name: Install the build tools
+        shell: bash
         run: |
-          set -o pipefail
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key |
             gpg --dearmor -o /usr/share/keyrings/llvm.gpg
           echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/bookworm/ llvm-toolchain-bookworm-22 main" \
@@ -93,7 +93,7 @@ jobs:
           # no shader on the console)
           apt-get install -y --no-install-recommends python3 ninja-build ccache clang-22 unzip curl gnupg \
             meson bison flex python3-mako git
-          clang-22 --version | head -1
+          clang-22 --version | sed -n '1p'
           ln -sf /usr/bin/clang-22 /usr/local/bin/clang
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
