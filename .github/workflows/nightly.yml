@@ -26,8 +26,7 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: nightly
@@ -35,6 +34,8 @@ concurrency:
 
 jobs:
   check:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -77,8 +78,10 @@ jobs:
   build:
     needs: check
     if: ${{ needs.check.outputs.build == 'true' }}
+    permissions:
+      contents: read
     # the console is main's newest (the check's), the game the check's too
-    uses: ./.github/workflows/build.yml
+    uses: ./.github/workflows/build.yml # zizmor: ignore[self-repository] Local reusable workflow reference.
     with:
       game-ref: ${{ needs.check.outputs.game }}
 
@@ -108,14 +111,14 @@ jobs:
           ZIP: chupathingy-switch-nightly.zip
         run: |
           mkdir release
-          folder="$(ls -d card/*/ | head -1)"
+          folder="$(find card -mindepth 1 -maxdepth 1 -type d | head -1)"
           for file in halo.nro halo_guest.elf; do
             if [ ! -f "$folder/$file" ]; then
               echo "::error::the card's folder is missing $file"
               exit 1
             fi
           done
-          if find "$folder" -path '*/maps/*' | grep -q .; then
+          if [ -n "$(find "$folder" -path '*/maps/*' -print -quit)" ]; then
             echo "::error::a maps folder is in the package; game files are never released"
             exit 1
           fi

@@ -29,8 +29,7 @@ on:
         type: string
         default: ""
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: build-${{ github.workflow }}-${{ github.ref }}
@@ -38,8 +37,10 @@ concurrency:
 
 jobs:
   switch:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
-    container: devkitpro/devkita64:latest
+    container: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282 # latest
     timeout-minutes: 90
     env:
       DEVKITPRO: /opt/devkitpro
@@ -79,6 +80,7 @@ jobs:
           echo "ANDROID_NDK_HOME=/opt/android-ndk-r26d" >> "$GITHUB_ENV"
 
       - name: Install the build tools
+        shell: bash
         run: |
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key |
             gpg --dearmor -o /usr/share/keyrings/llvm.gpg
@@ -91,12 +93,13 @@ jobs:
           # no shader on the console)
           apt-get install -y --no-install-recommends python3 ninja-build ccache clang-22 unzip curl gnupg \
             meson bison flex python3-mako git
-          clang-22 --version | head -1
+          clang-22 --version | sed -n '1p'
           ln -sf /usr/bin/clang-22 /usr/local/bin/clang
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: true
+          persist-credentials: false
 
       # the nightly builds the game's current main without committing it
       - name: Use the requested game commit
@@ -147,12 +150,15 @@ jobs:
   # the two disagree. The audit is the gate: it reads the artifacts and refuses
   # an original-Switch program wearing the Switch 2's name.
   switch2:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: true
+          persist-credentials: false
 
       - name: Build the toolchain image
         run: scripts/switch2/build.sh image
