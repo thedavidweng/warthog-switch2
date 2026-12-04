@@ -118,7 +118,7 @@ jobs:
               exit 1
             fi
           done
-          if find "$folder" -path '*/maps/*' | grep -q .; then
+          if [ -n "$(find "$folder" -path '*/maps/*' -print -quit)" ]; then
             echo "::error::a maps folder is in the package; game files are never released"
             exit 1
           fi
