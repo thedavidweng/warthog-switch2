@@ -31,20 +31,21 @@ on:
       - 'v*'
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
 
 jobs:
   switch:
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         flavor: [release, debug]
     runs-on: ubuntu-24.04
-    container: devkitpro/devkita64:latest
+    container: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282 # latest
     timeout-minutes: 90
     env:
       DEVKITPRO: /opt/devkitpro
@@ -85,6 +86,7 @@ jobs:
 
       - name: Install the build tools
         run: |
+          set -o pipefail
           # The guest is compiled for arm64_32, which only recent clang knows
           # well; Debian's clang emits indirect branches the ELF assembler
           # will not take, so LLVM's own builds are used instead.
@@ -105,12 +107,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: true
-
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .ccache
-          key: ccache-switch-${{ matrix.flavor }}-${{ github.sha }}
-          restore-keys: ccache-switch-${{ matrix.flavor }}-
+          persist-credentials: false
 
       # A tag v<version> gives the build its version (tools/version.py:
       # HALO_VERSION, the channel custom) and the run's number its build
@@ -154,6 +151,8 @@ jobs:
           retention-days: 3
 
   switch2:
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -164,6 +163,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: true
+          persist-credentials: false
       - name: Build toolchain
         run: scripts/switch2/build.sh image
       - name: Build and audit
@@ -204,6 +204,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Check the tag
         id: tag
@@ -252,7 +253,7 @@ jobs:
             (cd "$build" && zip -0 -qr "$GITHUB_WORKSPACE/release/$name.zip" .)
           done
           cp switch2-artifacts/*.zip release/
-          (cd release && sha256sum *.zip > SHA256SUMS.txt)
+          (cd release && sha256sum ./*.zip > SHA256SUMS.txt)
           ls -l release
 
       - name: Publish

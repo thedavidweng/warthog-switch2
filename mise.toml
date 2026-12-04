@@ -1,0 +1,30 @@
+[tools]
+hk = "2.11.0"
+"aqua:jdx/jactionlint" = "2.6.0"
+zizmor = "1.31.1"
+
+[hooks]
+postinstall = "hk install --mise"
+
+[tasks.test]
+run = """
+python3 -m py_compile port/switch/build.py port/switch2/build.py tools/*.py
+python3 -m unittest discover -s tests -v
+python3 tools/switch_overrides.py
+"""
+
+[tasks.lint-workflows]
+run = """
+jactionlint --profile default .github/workflows/*.yml
+zizmor --no-online-audits .github/workflows
+"""
+
+[tasks.conventions]
+run = '''
+for f in CLAUDE.md GEMINI.md .cursorrules .windsurfrules .clinerules CONTEXT.md; do
+  if [ -e "$f" ]; then echo "forbidden agent or legacy doc file: $f (use AGENTS.md)"; exit 1; fi
+done
+'''
+
+[tasks.gate]
+run = ["mise run test ::: lint-workflows ::: conventions"]

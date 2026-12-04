@@ -15,10 +15,7 @@ on:
     - cron: '41 6 * * *'
   workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: write
-  actions: write
+permissions: {}
 
 concurrency:
   group: game-bump
@@ -26,6 +23,10 @@ concurrency:
 
 jobs:
   bump:
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -43,6 +44,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: main
+          persist-credentials: false
 
       - name: Bump
         id: bump
@@ -86,7 +88,7 @@ jobs:
             cat commits.txt
           } > message.txt
           git commit -q -F message.txt
-          git push --force origin "$BRANCH"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git" "$BRANCH"
 
           {
             echo "Moves the game to its current main, $short ($total commits):"
