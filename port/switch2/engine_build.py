@@ -21,6 +21,16 @@ from tools.server_build import SDL_TARBALL_SHA256, SDL_TARBALL_URL, SDL_VERSION
 OPENGL_ONLY = {"d3d8_gl.c", "xbox_textures.c", "xgpu_post.c", "xgpu_shader_cache.c", "ui_overlay.c"}
 
 
+def _director_sources(game):
+    """the director's units: the game's list (tools/host_sources.py), or
+    server/src's for a game from before port/linux/host"""
+    try:
+        from tools.host_sources import director_sources
+    except ImportError:
+        return sorted((game / "server/src").glob("*.c"))
+    return director_sources(game)
+
+
 def _console_flags(sln):
     if sln is None:
         return [], []
@@ -65,7 +75,7 @@ def engine_objects(n, port, build, code_flags, includes, sln=None):
     override = port.root / "overrides"
     roots = ("source", "port/linux/game", "port/linux/src", "port/linux/include",
              "port/include", "port/third_party/kcp", "port/third_party/tomlc17",
-             "server/src")
+             "port/linux/host", "server/src")
     n.rule("switch2_lp64", command="$python tools/switch2_lp64_rewrite.py --output $out $in",
            description="SWITCH2 LP64 $in", restat=True)
     outputs = []
@@ -149,7 +159,7 @@ def engine_objects(n, port, build, code_flags, includes, sln=None):
     units = list(port.game_units(sln, config)) if sln is not None else [(s, []) for s in port.game_sources(config)]
     units.extend((s, []) for s in sorted((game / "port/linux/game").glob("*.c")))
     if getattr(sln, "game_browser", False):
-        units.extend((s, []) for s in sorted((game / "server/src").glob("*.c")))
+        units.extend((s, []) for s in _director_sources(game))
     objects = []
     for source, unit_flags in units:
         relative = source.relative_to(game)
@@ -159,6 +169,10 @@ def engine_objects(n, port, build, code_flags, includes, sln=None):
         extra_parts = list(unit_flags)
         if relative.as_posix() == "source/shell/shell_xbox.c":
             extra_parts.append("-Dmain=halo_main")
+        # (the game's network test calls cosf and sinf, which Newlib's math.h
+        # declares under strict ISO C89 only with _DEFAULT_SOURCE)
+        if relative.as_posix() == "port/linux/game/network_test.c":
+            extra_parts.append("-D_DEFAULT_SOURCE")
         extra = (" " + " ".join(extra_parts)) if extra_parts else ""
         n.build(obj, "switch2_cc", rewritten / relative, implicit=[semantics],
                 order_only=[stamp], variables={"cflags": " ".join(flags) + extra})

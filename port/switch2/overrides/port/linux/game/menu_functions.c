@@ -95,6 +95,9 @@ their handlers open opens.
 #include "../src/controller_layout.h"
 /* (Network Setup's INSTALL UPDATE: the self-updater's) */
 #include "../src/update.h"
+#ifdef HALO_GUIDE
+#include "halo_menu_screens.h"
+#endif
 #include "networking/network_connection.h"
 /* (the game list's filter and the campaign levels: every build) */
 #include "../src/browser.h"
@@ -108,15 +111,23 @@ their handlers open opens.
 #include "halo_map_families.h"
 #include "halo_server_browser.h"
 #include "halo_join_reasons.h"
+#ifdef HALO_GAME_BROWSER
+#include "direct_join.h"
+#include "../src/direct_address.h"
+#endif
 /* (the multiplayer maps past the Xbox's: ui_map_list.c) */
 #include "halo_ui_map_list.h"
 #include "mcc_maps.h"
 #ifdef HALO_GAME_BROWSER
 /* (game type files: the dedicated server's, gametype_files.c) */
-#include "../../../server/src/server_config.h"
-#include "../../../server/src/server_gametype_variant.h"
+#include "../host/server_config.h"
+#include "../host/server_gametype_variant.h"
 #include "../src/gametype_folder.h"
 #include "gametype_files.h"
+#include "halo_port_features.h"
+#ifdef HALO_PORT_MODERN_LIGHTING
+#include "../src/modern_lighting.h"
+#endif
 #endif
 
 #include <stdlib.h>
@@ -124,6 +135,9 @@ their handlers open opens.
 #include <xtl.h>
 #if defined(HALO_GAME_BROWSER) && !defined(HALO_CONSOLE_NO_DELTA_PROFILE)
 #include "halo_profile_screen.h"
+#endif
+#if !defined(HALO_CONSOLE) && !defined(HALO_XBOX_CONSOLE)
+#include "duct_tape_logo.h"
 #endif
 
 /* a player's name in the lobby: a Delta profile's (profile_names.c) is
@@ -145,6 +159,27 @@ int config_write(char const *name, char const *value);
 int config_boolean(char const *name);
 int config_default(char const *name, char *text, size_t size);
 char const *config_string(char const *name);
+/* (display.preset's: port_config.h) */
+char const *config_preset_shown(void);
+int config_preset_choose(char const *preset);
+/* (display.lighting's: port_config.h) */
+char const *config_lighting_shown(void);
+int config_lighting_choose(char const *level);
+/* (FRAME RATE's and V-SYNC's: port_config.h) */
+int config_interpolation(void);
+char const *config_vsync_shown(void);
+int config_vsync_choose(char const *level);
+int config_setting_kind(char const *name);
+int config_reset(char const *name);
+int config_frame_rate_choose(char const *value);
+void config_frame_rate_reset(void);
+void config_map_downloads_reset(void);
+/* (MAP DOWNLOADS's: port_config.h) */
+int config_map_downloads_choose(char const *word);
+/* (3D AUDIO's: port_config.h) */
+char const *config_audio_spatial_word(void);
+int config_audio_spatial_choose(char const *word);
+void config_audio_spatial_reset(void);
 void platform_display_apply(void);
 void platform_binding_capture_begin(void);
 int platform_binding_capture_poll(int *input);
@@ -164,6 +199,8 @@ int config_boolean(char const *name);
 boolean ui_widget_port_dispatch_event(struct widget_instance *widget, short event_type, short controller_index,
 	boolean *deleted);
 void ui_widget_port_go_back(struct widget_instance *widget);
+/* (ui_widget.c: a text box in the port's words, settings_help) */
+void ui_widget_port_text_override_set(struct widget_instance *box, wchar_t const *text);
 short ui_widget_port_list_index(struct widget_instance *list_widget);
 boolean ui_widget_port_saved_game(char const **map_name, short *level, short *difficulty);
 short main_get_solo_level_from_name(char const *name);
@@ -384,6 +421,13 @@ static boolean setting_text(char const *name, char *text, unsigned int size, boo
 	{
 		if (!(default_value ? config_default(name, text, size) : config_text(name, text, size)))
 			return FALSE;
+		/* (Video Setup's PRESET: CUSTOM once a setting it sets is the
+		player's own, port_config.c's config_preset_shown) */
+		if (!strcmp(name, "display.preset") && !default_value && config_preset_shown())
+			snprintf(text, size, "%s", config_preset_shown());
+		/* (LIGHTING's the same way: config_lighting_shown) */
+		if (!strcmp(name, "display.lighting") && !default_value && config_lighting_shown())
+			snprintf(text, size, "%s", config_lighting_shown());
 		/* (display.mode empty: display.fullscreen's, as the window has it:
 		sdl_platform.c) */
 		if (!strcmp(name, "display.mode") && !text[0])
@@ -404,18 +448,37 @@ static boolean setting_text(char const *name, char *text, unsigned int size, boo
 				scale = 1;
 			snprintf(text, size, "%ldx%ld", 640 * scale, 480 * scale);
 		}
-		/* (Video Setup's Frame Rate: 30 while display.interpolation is off,
-		the game's own frames, whatever display.max_fps says) */
+		/* (Audio Setup's 3D AUDIO: what plays, an older file's audio.hrtf
+		and audio.reverb while audio.spatial isn't set, port_config.c's
+		config_audio_spatial_word. Its HRTF without the reverb, which the row
+		hasn't, shows as HEADPHONES, and an older file's AUTO without it as
+		AUTO: never written unless picked) */
+		if (!strcmp(name, "audio.spatial") && !default_value && config_audio_spatial_word())
+		{
+			char const *word = config_audio_spatial_word();
+
+			snprintf(text, size, "%s", !strcmp(word, "hrtf") ? "headphones" : !strcmp(word, "custom") ? "auto" : word);
+		}
+		/* (Video Setup's V-SYNC: ADAPTIVE with tuning.present_mode
+		"adaptive", port_config.c's config_vsync_shown) */
+		if (!strcmp(name, "display.vsync") && !default_value && config_vsync_shown() &&
+			!strcmp(config_vsync_shown(), "adaptive"))
+		{
+			snprintf(text, size, "adaptive");
+		}
+		/* (Video Setup's Frame Rate: 30 while an older file's
+		display.interpolation is off and display.max_fps isn't set, the
+		game's own frames: port_config.c's config_interpolation) */
 		if (!strcmp(name, "display.max_fps"))
 		{
-			char interpolation[16] = "";
-
-			if (default_value)
-				config_default("display.interpolation", interpolation, sizeof(interpolation));
-			else
-				config_text("display.interpolation", interpolation, sizeof(interpolation));
-			if (!strcmp(interpolation, "false"))
+			if (!default_value && !config_interpolation())
 				snprintf(text, size, "30");
+#ifdef HALO_CONSOLE_MENU_PLATFORM
+			/* (the Xbox 360 and the Wii U: their screens wait for the TV,
+			with no limiter, so every other number is AUTO there, #1675) */
+			else
+				snprintf(text, size, "0");
+#endif
 		}
 		return TRUE;
 	}
@@ -454,11 +517,28 @@ static boolean setting_write(char const *name, char const *value)
 		return profile_screen_site_setting_write(name + 5, value);
 #endif
 
-	/* (Video Setup's Frame Rate: 30 draws the game's own frames, with
-	display.interpolation off; the others blend between them) */
-	if (!strcmp(name, "display.max_fps") &&
-		!config_write("display.interpolation", strcmp(value, "30") ? "true" : "false"))
-		return FALSE;
+	/* (Video Setup's FRAME RATE: display.max_fps, and an older file's
+	display.interpolation false commented out, as the settings rows do) */
+	if (!strcmp(name, "display.max_fps"))
+		return config_frame_rate_choose(value);
+	/* (Video Setup's V-SYNC: display.vsync, and tuning.present_mode where
+	ON needs it back from adaptive, as the settings rows write them) */
+	if (!strcmp(name, "display.vsync"))
+		return config_vsync_choose(!strcmp(value, "adaptive") ? "adaptive" : strcmp(value, "false") ? "on" : "off");
+	/* (Network Setup's MAP DOWNLOADS: for playlists too, an older file's
+	network.playlist_downloads commented out, as the settings rows do) */
+	if (!strcmp(name, "network.map_downloads"))
+		return config_map_downloads_choose(value);
+	/* (Audio Setup's 3D AUDIO: audio.spatial, and an older file's audio.hrtf and
+	audio.reverb commented out, as the settings rows do) */
+	if (!strcmp(name, "audio.spatial"))
+		return config_audio_spatial_choose(value);
+	/* (Video Setup's PRESET: a preset sets its settings again; CUSTOM keeps
+	them as they are) */
+	if (!strcmp(name, "display.preset"))
+		return !strcmp(value, "custom") || config_preset_choose(value);
+	if (!strcmp(name, "display.lighting"))
+		return !strcmp(value, "custom") || config_lighting_choose(value);
 	if (strncmp(name, "profile.", 8))
 		return config_write(name, value);
 	for (index = 0; index < NUMBEROF(profile_settings); index++)
@@ -481,6 +561,52 @@ static boolean setting_write(char const *name, char const *value)
 	return FALSE;
 }
 
+/* the settings DEFAULTS (Y) puts back to following their defaults, as the
+new Video Setup's and Network Setup's DEFAULTS do (settings_row_accept):
+V-SYNC's two, FRAME RATE (an older interpolation = false commented out),
+MAP DOWNLOADS (an older playlist_downloads commented out) and 3D AUDIO (an
+older hrtf and reverb commented out); and whether each was shown at its
+default by Y since its page was loaded */
+static char const *const defaulted_settings[] = { "display.vsync", "display.max_fps", "network.map_downloads",
+	"audio.spatial" };
+static boolean settings_defaulted[NUMBEROF(defaulted_settings)];
+
+static short defaulted_slot(char const *name)
+{
+	short index;
+
+	for (index = 0; index < (short)NUMBEROF(defaulted_settings); index++)
+	{
+		if (!strcmp(defaulted_settings[index], name))
+			return index;
+	}
+	return NONE;
+}
+
+/* the setting put back to following its default: whether it is one of them */
+static boolean setting_defaults_reset(char const *name)
+{
+	switch (defaulted_slot(name))
+	{
+	case 0:
+		config_reset("display.vsync");
+		if (config_setting_kind("tuning.present_mode") >= 0)
+			config_reset("tuning.present_mode");
+		return TRUE;
+	case 1:
+		config_frame_rate_reset();
+		return TRUE;
+	case 2:
+		config_map_downloads_reset();
+		return TRUE;
+	case 3:
+		config_audio_spatial_reset();
+		return TRUE;
+	default:
+		return FALSE;
+	}
+}
+
 static boolean setting_load(struct widget_instance *widget)
 {
 	struct pc_menu_setting *setting = pc_menu_setting_get(widget->definition_tag_index);
@@ -490,6 +616,13 @@ static boolean setting_load(struct widget_instance *widget)
 		return TRUE;
 	if (!setting)
 		return FALSE;
+	/* (V-SYNC's ADAPTIVE, its last, only where the build has
+	tuning.present_mode: not the Mac's. The spinner's left and right wrap at
+	its count of items) */
+	if (!strcmp(setting->setting, "display.vsync") && config_setting_kind("tuning.present_mode") < 0)
+		widget->parameters.list.number_of_items = (word)MIN(widget->parameters.list.number_of_items, 2);
+	if (defaulted_slot(setting->setting) != NONE)
+		settings_defaulted[defaulted_slot(setting->setting)] = FALSE;
 	/* (a value not known now, the site's: not shown, so never written) */
 	if (!setting_text(setting->setting, current, sizeof(current), FALSE))
 	{
@@ -513,7 +646,11 @@ static boolean setting_save(struct widget_instance *widget)
 		return FALSE;
 	if (widget->parameters.list.selected_index == setting->loaded_index)
 		return TRUE;
-	if (!config_write(setting->setting, setting->values[widget->parameters.list.selected_index]))
+	if (!(strcmp(setting->setting, "display.preset") && strcmp(setting->setting, "display.lighting") &&
+		strcmp(setting->setting, "display.vsync") && strcmp(setting->setting, "display.max_fps") &&
+		strcmp(setting->setting, "network.map_downloads") ?
+		config_write(setting->setting, setting->values[widget->parameters.list.selected_index]) :
+		setting_write(setting->setting, setting->values[widget->parameters.list.selected_index])))
 	{
 		platform_log("menus: could not write %s to config.toml", setting->setting);
 		return FALSE;
@@ -1774,13 +1911,29 @@ static struct widget_instance *screen_of(struct widget_instance *widget)
 	return widget;
 }
 
-/* "port settings save" (OK): those changed written, and applied */
+/* "port settings save" (OK): those changed written, and applied: PRESET
+first, which sets the settings it names again, then LIGHTING, which sets
+its own, then the others, so that one changed with them is the player's
+own (setting_changed_save_others) */
 static boolean setting_changed_save(struct widget_instance *spinner, struct pc_menu_setting *setting)
 {
 	short index = spinner->parameters.list.selected_index;
 
 	if (index < 0 || index >= setting->value_count || index == setting->loaded_index || setting->loaded_index == NONE)
 		return TRUE;
+	/* (DEFAULTS then OK, the default still chosen: back to following it) */
+	if (defaulted_slot(setting->setting) != NONE && settings_defaulted[defaulted_slot(setting->setting)])
+	{
+		char text[300];
+
+		if (setting_text(setting->setting, text, sizeof(text), TRUE) && setting_value_index(setting, text) == index &&
+			setting_defaults_reset(setting->setting))
+		{
+			platform_log("menus: %s back to its default", setting->setting);
+			setting->loaded_index = index;
+			return TRUE;
+		}
+	}
 	if (!setting_write(setting->setting, setting->values[index]))
 	{
 		platform_log("menus: could not set %s", setting->setting);
@@ -1791,6 +1944,22 @@ static boolean setting_changed_save(struct widget_instance *spinner, struct pc_m
 	return TRUE;
 }
 
+static boolean setting_changed_save_preset(struct widget_instance *spinner, struct pc_menu_setting *setting)
+{
+	return strcmp(setting->setting, "display.preset") || setting_changed_save(spinner, setting);
+}
+
+static boolean setting_changed_save_lighting(struct widget_instance *spinner, struct pc_menu_setting *setting)
+{
+	return strcmp(setting->setting, "display.lighting") || setting_changed_save(spinner, setting);
+}
+
+static boolean setting_changed_save_others(struct widget_instance *spinner, struct pc_menu_setting *setting)
+{
+	return !strcmp(setting->setting, "display.preset") || !strcmp(setting->setting, "display.lighting") ||
+		setting_changed_save(spinner, setting);
+}
+
 /* "port settings defaults" */
 static boolean setting_default_show(struct widget_instance *spinner, struct pc_menu_setting *setting)
 {
@@ -1798,6 +1967,8 @@ static boolean setting_default_show(struct widget_instance *spinner, struct pc_m
 
 	if (setting_text(setting->setting, text, sizeof(text), TRUE))
 		spinner->parameters.list.selected_index = setting_value_index(setting, text);
+	if (defaulted_slot(setting->setting) != NONE)
+		settings_defaulted[defaulted_slot(setting->setting)] = TRUE;
 	return TRUE;
 }
 
@@ -1903,6 +2074,40 @@ static void install_update_show(struct widget_instance *list, char const *view)
 	text_set(named(row, "install_update_value", 0), text);
 }
 
+#ifdef HALO_PORT_MODERN_LIGHTING
+/* a spinner's value shown now (a choice not saved yet), by its setting's
+key; NULL if the list has none */
+static char const *spinner_value_now(struct widget_instance *list, char const *spinner_name)
+{
+	struct widget_instance *spinner = named(list, spinner_name, 0);
+	struct pc_menu_setting *setting = spinner ? pc_menu_setting_get(spinner->definition_tag_index) : NULL;
+	short selected = spinner ? spinner->parameters.list.selected_index : NONE;
+
+	if (!setting || selected < 0 || selected >= setting->value_count)
+		return NULL;
+	return setting->values[selected];
+}
+
+/* Video Setup's MODERN LIGHTING row: what
+its list has on (the ray tracing's mode, else GLOW, else OFF): the ray
+tracing as its spinner shows it now, the glow as config.toml has it */
+static void lighting_link_show(struct widget_instance *list)
+{
+	struct widget_instance *row = named(list, "op_link_lighting", 0);
+	char const *ray_tracing;
+	char value[32];
+	wchar_t text[32];
+
+	if (!row)
+		return;
+	ray_tracing = spinner_value_now(list, "ray_tracing_spinner");
+	halo_ml_settings_summary_of(ray_tracing ? ray_tracing : config_string("display.ray_tracing"),
+		config_string("display.glow"), value, sizeof(value));
+	help_wrapped(text, value, NUMBEROF(text));
+	text_set(named(row, "link_lighting_value", 0), text);
+}
+#endif
+
 /* (network_game_globals.c's, as declared below for the lobby) */
 void *global_network_game_server_get(void);
 void *global_network_game_client_get(void);
@@ -1930,7 +2135,7 @@ static boolean install_update_begin(struct widget_instance *widget)
 		ui_play_audio_feedback_sound(SOUND_ERROR);
 		return TRUE;
 	}
-	platform_log("menus: installing the update (Settings > Online > Updates)");
+	platform_log("menus: installing the update (Settings > Network Setup > Updates)");
 	ui_play_audio_feedback_sound(SOUND_FORWARD);
 	return TRUE;
 }
@@ -1975,6 +2180,27 @@ static void settings_help(struct widget_instance *list)
 		return;
 	}
 	help->parameters.text_box.string_list_index = index;
+#ifdef HALO_PORT_MODERN_LIGHTING
+	/* (MODERN LIGHTING's rows: why one can't be on here, in place of its
+	help, RAY TRACING: NO RAY TRACING ON THIS GPU and so on) */
+	{
+		static wchar_t lighting_help[NETWORK_HELP_LENGTH];
+		char const *note = NULL;
+
+		if (row && (!strcmp(row->name, "op_ray_tracing") || !strcmp(row->name, "op_rt_quality")))
+			note = halo_ml_setting_note("display.ray_tracing");
+		/* (MODERN LIGHTING's own row, where its page has no RAY TRACING) */
+		else if (row && !strcmp(row->name, "op_link_lighting") && !halo_ml_ray_tracing_shown())
+			note = "Glow. Off looks like the Xbox.";
+		if (note)
+		{
+			help_wrapped(lighting_help, note, NUMBEROF(lighting_help));
+			ui_widget_port_text_override_set(help, lighting_help);
+		}
+		else
+			ui_widget_port_text_override_set(help, NULL);
+	}
+#endif
 }
 
 /* Video Setup's Resolution and Window Size, in the one row's place
@@ -2106,6 +2332,127 @@ static void focus_widget(struct widget_instance *list, struct widget_instance *r
 	}
 }
 
+/* A nested list of more rows than fit above the help line (Video Setup's
+INTERFACE, sixteen rows) scrolls: only the views tools/port_settings.py
+names in "scrolls", listed here (the two must agree). Its rows keep the places the layout gave them, and the window
+shown runs from the list's first row to the last that ends above the help
+line, the place port_settings.py gives the view's mark; the rows before and after it are put off the screen, where they are
+not drawn but still take the focus, and the window follows the row with the
+focus. Every other list, and a scrolling one that fits, keeps the places it
+was made with. */
+#define VIEW_ROWS 128
+#define VIEW_OFF_SCREEN 600
+static char const *const scrolling_views[] = { "interface" };
+static struct widget_instance *view_offsets_list;
+static short view_offsets[VIEW_ROWS];
+static char view_scrolled[32];
+static short view_first;
+
+static boolean view_scrolls(char const *view)
+{
+	size_t index;
+
+	for (index = 0; index < NUMBEROF(scrolling_views); index++)
+	{
+		if (!strcmp(view, scrolling_views[index]))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* the rows' places as the list was made: put back */
+static void views_unscroll(struct widget_instance *list)
+{
+	struct widget_instance *child;
+	short index;
+
+	if (view_offsets_list != list)
+		return;
+	for (index = 0, child = list->child; child && index < VIEW_ROWS; child = child->next, index++)
+		child->vertical_offset = view_offsets[index];
+	view_first = 0;
+}
+
+static void views_scroll(struct widget_instance *list, char const *view)
+{
+	struct widget_instance *child;
+	short index, top = 32767, last = 0, focused = NONE, spacing = 0, bottom = 0, window;
+
+	if (!view_scrolls(view))
+	{
+		views_unscroll(list);
+		return;
+	}
+	if (view_offsets_list != list)
+	{
+		view_offsets_list = list;
+		for (index = 0, child = list->child; child && index < VIEW_ROWS; child = child->next, index++)
+			view_offsets[index] = child->vertical_offset;
+		view_scrolled[0] = 0;
+	}
+	if (strcmp(view_scrolled, view))
+	{
+		snprintf(view_scrolled, sizeof(view_scrolled), "%s", view);
+		view_first = 0;
+	}
+	/* (the rows shown: their first place, their last, and the one with the
+	focus; the window's bottom, the view's mark's place) */
+	for (index = 0, child = list->child; child && index < VIEW_ROWS; child = child->next, index++)
+	{
+		if (view_mark(child))
+		{
+			if (view_mark_has(child->name, view))
+				bottom = MAX(bottom, view_offsets[index]);
+			continue;
+		}
+		if (strncmp(child->name, "op_", 3))
+			continue;
+		if (!child->visible)
+			continue;
+		top = MIN(top, view_offsets[index]);
+		last = MAX(last, view_offsets[index]);
+		if (child == list->focused_child)
+			focused = view_offsets[index];
+	}
+	/* (the rows' spacing: the least step between two shown) */
+	for (index = 0, child = list->child; child && index < VIEW_ROWS; child = child->next, index++)
+	{
+		short step = (short)(view_offsets[index] - top);
+
+		if (child->visible && !view_mark(child) && !strncmp(child->name, "op_", 3) && step > 0 &&
+			(!spacing || step < spacing))
+		{
+			spacing = step;
+		}
+	}
+	if (!spacing || last <= bottom)
+	{
+		views_unscroll(list);
+		return;
+	}
+	window = (short)((bottom - top) / spacing * spacing);
+	if (focused != NONE)
+	{
+		if (focused < top + view_first * spacing)
+			view_first = (short)((focused - top) / spacing);
+		else if (focused > top + view_first * spacing + window)
+			view_first = (short)((focused - top - window + spacing - 1) / spacing);
+	}
+	view_first = (short)PIN(view_first, 0, (last - top - window + spacing - 1) / spacing);
+	for (index = 0, child = list->child; child && index < VIEW_ROWS; child = child->next, index++)
+	{
+		short offset = (short)(view_offsets[index] - view_first * spacing);
+
+		if (!child->visible || view_mark(child) || strncmp(child->name, "op_", 3))
+			continue;
+		if (offset < top)
+			offset -= VIEW_OFF_SCREEN;
+		else if (offset > top + window)
+			offset += VIEW_OFF_SCREEN;
+		child->vertical_offset = offset;
+	}
+}
+
 /* the view's rows shown, the others hidden; the focus, on a row hidden,
 to the first shown. And the Chupathingy menus' B prompt: BACK in a nested
 list, CANCEL in the screen's own */
@@ -2126,7 +2473,19 @@ static void views_show(struct widget_instance *list, char const *view)
 		/* (the rows: the Gearbox menus' button bar is after them) */
 		if (!strncmp(child->name, "op_", 3))
 			child->visible = !mark || view_mark_has(mark->name, view);
+#ifndef HALO_PORT_RAGDOLLS
+		/* (RAGDOLLS, in a build without them: configure.py
+		--without-ragdolls. The last row of its view, so no gap) */
+		if (!strcmp(child->name, "op_ragdolls"))
+			child->visible = FALSE;
+#endif
+		/* (MODERN LIGHTING, ray tracing's: parked until bgfx draws it, its
+		settings in config.toml alone. The last row of the main list, so no
+		gap) */
+		if (!strncmp(child->name, "op_link_lighting", 16))
+			child->visible = FALSE;
 	}
+	views_scroll(list, view);
 	if (list->focused_child && !list->focused_child->visible)
 	{
 		short index;
@@ -2140,6 +2499,9 @@ static void views_show(struct widget_instance *list, char const *view)
 		visible_set(named(screen, "cancel", 0), !strcmp(view, "main"));
 		visible_set(named(screen, "back", 0), strcmp(view, "main") != 0);
 	}
+#ifdef HALO_PORT_MODERN_LIGHTING
+	lighting_link_show(list);
+#endif
 #ifdef MENU_INSTALL_UPDATE
 	/* (INSTALL UPDATE, in UPDATES, only with a version to install) */
 	install_update_show(list, view);
@@ -2157,8 +2519,23 @@ static void views_show(struct widget_instance *list, char const *view)
 /* "port settings views init" (the list's created): the screen's own rows */
 static boolean settings_views_init(struct widget_instance *list)
 {
-	snprintf(settings_view, sizeof(settings_view), "%s", "main");
+	/* (debug.menu_open's "...#view=<name>": that nested list open, to look
+	at it) */
+	char const *debug = strstr(config_string("debug.menu_open"), "#view=");
+
+	snprintf(settings_view, sizeof(settings_view), "%s", debug ? debug + 6 : "main");
+	/* (a new list: none of an earlier screen's places, though it may have
+	that list's address) */
+	view_offsets_list = NULL;
 	views_show(list, settings_view);
+	if (debug)
+	{
+		short index;
+		struct widget_instance *first = first_row_shown(list, &index);
+
+		if (first)
+			focus_widget(list, first);
+	}
 	return TRUE;
 }
 
@@ -2384,17 +2761,37 @@ static void profile_gamepad_layout(struct widget_instance *picture)
 }
 
 /* the Chupathingy menus' settings picture (port/assets/menus/chupathingy):
-a frame for each of its nine rows (SETUP's last), then the Xbox's five button settings,
-which CONTROLS' row shows for the edited profile */
+a frame for each of its nine rows, then the Xbox's five button settings,
+which CONTROLS' row shows for the edited profile. Without ADVANCED SETUP
+the rows after it keep their frames and words
+(pc_menu_settings_description_index, below) */
 #define CHUPATHINGY_FIRST_LAYOUT_FRAME 9
-/* SETUP's frame, and its words in the descriptions (after ABOUT's) */
-#define CHUPATHINGY_SETUP_FRAME 7
-#define CHUPATHINGY_SETUP_DESCRIPTION 7
 
 /* ABOUT's row (the picture's frame for it is blank): this build and the
 project, in the picture's place (its about_text) */
-#define CHUPATHINGY_ABOUT_FRAME 6
+#define CHUPATHINGY_ABOUT_FRAME 7
 #define CHUPATHINGY_ABOUT_LENGTH 512
+
+/* The Chupathingy menus' SETTINGS (chupathingy/settings.xml, the list with
+a save_item) without ADVANCED SETUP, ADVANCED SETUP's place the seventh
+row: the rows after it are a place higher, so their description's words
+and picture are the next ones, the ones they have with it
+(ui_widget_game_data_input_functions.c's
+player_profile_edit_select_menu_update_extended_description) */
+#define CHUPATHINGY_SETUP_PLACE 6
+
+short pc_menu_settings_description_index(struct widget_instance *list_widget, short index)
+{
+	extern boolean pc_menu_setup_shown(void);
+	struct widget_instance *child;
+
+	if (index == NONE || index < CHUPATHINGY_SETUP_PLACE || !list_widget || pc_menu_setup_shown())
+		return index;
+	for (child = list_widget->child; child && strcmp(child->name, "save_item"); child = child->next)
+	{
+	}
+	return child ? (short)(index + 1) : index;
+}
 
 /* (a line's width in the font the draw mode has) */
 static short chupathingy_about_width(char const *text, long length)
@@ -2526,22 +2923,84 @@ static void chupathingy_settings_about(struct widget_instance *picture)
 	text_set_length(about, wide, CHUPATHINGY_ABOUT_LENGTH);
 }
 
+/* ---------- the Chupathingy menus' SETTINGS on the overlay (menu_settings.c)
+
+What the widgets above give SETTINGS' picture and its rows, for the screen
+drawn on the overlay: ABOUT's words (its lines broken with "\n", the
+version's line whole: the overlay breaks a line too wide), the picture's
+frame for CONTROLS' row (the edited profile's button settings), and SAVE
+CHANGES. */
+void pc_menu_settings_about_text(char *text, int size)
+{
+	extern char const *build_identity_watermark(void);
+#ifdef HALO_GAME_BROWSER
+	extern char const *build_identity_user_agent(void);
+#endif
+	char version[64], platform[64];
+	char const *watermark, *agent, *open, *close, *notice;
+
+	watermark = build_identity_watermark();
+	notice = strstr(watermark, " - ");
+	snprintf(version, sizeof(version), "%.*s", notice ? (int)(notice - watermark) : (int)strlen(watermark), watermark);
+#ifdef HALO_GAME_BROWSER
+	agent = build_identity_user_agent();
+#else
+	agent = "";
+#endif
+	open = strchr(agent, '(');
+	close = open ? strchr(open, ')') : NULL;
+	if (open && close)
+		snprintf(platform, sizeof(platform), "%.*s, %d-bit", (int)(close - open - 1), open + 1, (int)sizeof(void *) * 8);
+	else
+		snprintf(platform, sizeof(platform), "%d-bit", (int)sizeof(void *) * 8);
+	snprintf(text, (size_t)size,
+		"Chupathingy %s\n"
+		"%s\n"
+		"\n"
+		"By Milenko and contributors.\n"
+		"\n"
+		"A fan-made port of the Halo: Combat\n"
+		"Evolved decompilation. Not affiliated\n"
+		"with Microsoft or Bungie.\n"
+		"\n"
+		"Free software under the GPL-3.0.\n"
+		"stats.chupathingy.org\n"
+		"github.com/ChupathingyCE/chupathingyce",
+		version, platform);
+}
+
+short pc_menu_settings_gamepad_frame(void)
+{
+	struct player_profile *profile = player_ui_get_edit_player_profile();
+
+	if (profile && profile->controller_settings.button_preset >= _button_preset_bumper_jumper)
+		return PROFILE_GAMEPAD_FRAME;
+	return (short)(CHUPATHINGY_FIRST_LAYOUT_FRAME + (profile ? profile->controller_settings.button_preset :
+		_button_preset_standard));
+}
+
+/* SAVE CHANGES (as "player profile save changes"): 1 saved (the saving
+screen follows), 0 nothing changed (editing ended), -1 it couldn't be saved
+(the error sound played, editing goes on) */
+short pc_menu_settings_save(void)
+{
+	if (player_ui_edit_profile_is_dirty())
+	{
+		if (profile_save_edited())
+			return 1;
+		platform_log("menus: could not save the profile's changes");
+		campaign_fail();
+		return -1;
+	}
+	player_ui_end_editing_profile();
+	return 0;
+}
+
 /* "chupathingy settings picture" (the picture's own) */
 static void chupathingy_settings_picture(struct widget_instance *picture)
 {
 	extern boolean pc_menu_setup_shown(void);
 	struct player_profile *profile = player_ui_get_edit_player_profile();
-
-	/* (without SETUP, SAVE CHANGES is in its place: its words and picture,
-	the next ones) */
-	if (!pc_menu_setup_shown() && picture->animation.current_frame_index == CHUPATHINGY_SETUP_FRAME)
-	{
-		struct widget_instance *text = named(picture->parent, "description_text", 0);
-
-		picture->animation.current_frame_index = CHUPATHINGY_SETUP_FRAME + 1;
-		if (text)
-			text->parameters.text_box.string_list_index = CHUPATHINGY_SETUP_DESCRIPTION + 1;
-	}
 
 	chupathingy_settings_about(picture);
 	if (picture->animation.current_frame_index == PROFILE_GAMEPAD_FRAME)
@@ -2554,6 +3013,113 @@ static void chupathingy_settings_picture(struct widget_instance *picture)
 					profile->controller_settings.button_preset : _button_preset_standard));
 	}
 }
+
+#if !defined(HALO_CONSOLE) && !defined(HALO_XBOX_CONSOLE)
+/* ---------- the Chupathingy main menu's logo, taped over (duct_tape_logo.h):
+the Konami code on the main menu swaps it, display.duct_tape_logo keeps it */
+
+#define DUCT_TAPE_LOGO_SETTING "display.duct_tape_logo"
+/* (the menus' cursor sound: ui_widget.c's _ui_audio_feedback_cursor) */
+#define SOUND_CURSOR 1
+
+int config_write_boolean(char const *name, int value);
+/* (xinput_sdl.c's: halo_keyboard.h) */
+unsigned long halo_keyboard_menu_letters(void);
+
+static struct konami_code konami_code;
+static struct duct_tape_logo duct_tape_logo;
+static boolean duct_tape_logo_read;
+/* the keyboard's B and A, down last frame */
+static boolean konami_keys_down[2];
+
+static void duct_tape_logo_first_read(void)
+{
+	if (!duct_tape_logo_read)
+	{
+		duct_tape_logo_reset(&duct_tape_logo, config_boolean(DUCT_TAPE_LOGO_SETTING));
+		duct_tape_logo_read = TRUE;
+	}
+}
+
+/* a press in, from a controller or the keyboard: whether the menus should
+not get it */
+static boolean konami_press(int press)
+{
+	boolean swallowed = (boolean)konami_code_swallows(&konami_code, press);
+
+	if (konami_code_feed(&konami_code, press))
+	{
+		int shown;
+
+		duct_tape_logo_first_read();
+		shown = duct_tape_logo_toggle(&duct_tape_logo, system_milliseconds());
+		if (!config_write_boolean(DUCT_TAPE_LOGO_SETTING, shown))
+			platform_log("menus: could not write %s to config.toml", DUCT_TAPE_LOGO_SETTING);
+	}
+	return swallowed;
+}
+
+/* (ui_widget.c: each event on the Chupathingy main menu) a controller's
+button, first pressed (value 1; held, it counts once): whether the menus
+should not get it. The sticks count for nothing either way */
+boolean pc_menu_konami_event(boolean button, short index, short value)
+{
+	int press;
+
+	if (!button || value != 1)
+		return FALSE;
+	switch (index)
+	{
+	case _gamepad_binary_button_dpad_up: press = _konami_up; break;
+	case _gamepad_binary_button_dpad_down: press = _konami_down; break;
+	case _gamepad_binary_button_dpad_left: press = _konami_left; break;
+	case _gamepad_binary_button_dpad_right: press = _konami_right; break;
+	case _gamepad_analog_button_b: press = _konami_b; break;
+	case _gamepad_analog_button_a: press = _konami_a; break;
+	default: press = _konami_other; break;
+	}
+	return konami_press(press);
+}
+
+/* (ui_widget.c: each frame of the Chupathingy main menu) the keyboard's B
+and A keys, as letters (halo_keyboard_menu_letters; Escape and Enter come
+as the controller's B and A, through pc_menu_konami_event) */
+void pc_menu_konami_keys(void)
+{
+	static char const letters[2] = { 'B', 'A' };
+	static int const presses[2] = { _konami_b, _konami_a };
+	unsigned long held = halo_keyboard_menu_letters();
+	int index;
+
+	for (index = 0; index < 2; index++)
+	{
+		boolean down = (held & (1UL << (letters[index] - 'A'))) != 0;
+
+		if (down && !konami_keys_down[index])
+			konami_press(presses[index]);
+		konami_keys_down[index] = down;
+	}
+}
+
+/* "port duct tape logo" (the logo's own: its Halo logo and the tape over
+it): the tape shown or not, and the swap's build-up */
+static void duct_tape_logo_update(struct widget_instance *logo)
+{
+	struct widget_instance *halo = named(logo, "main_menu_logo_halo", 0);
+	struct widget_instance *tape = named(logo, "main_menu_logo_tape", 0);
+	int frame, drop;
+
+	if (!halo || !tape)
+		return;
+	duct_tape_logo_first_read();
+	duct_tape_logo_sync(&duct_tape_logo, config_boolean(DUCT_TAPE_LOGO_SETTING));
+	if (duct_tape_logo_step(&duct_tape_logo, system_milliseconds(), &frame, &drop))
+		ui_play_audio_feedback_sound(SOUND_CURSOR);
+	tape->visible = frame == DUCT_TAPE_LOGO_TAPE_FRAME;
+	halo->vertical_offset = (short)drop;
+	tape->vertical_offset = (short)drop;
+}
+#endif
 
 /* ---------- Profiles: the player profiles, and a row to make one (as the
 PC version's list has them, but by the Xbox's names for its spinner's
@@ -2866,12 +3432,30 @@ static boolean coop_player2_choose(short controller)
 	return TRUE;
 }
 
+/* the Multiplayer menu's ONLINE CO-OP (ui_widget.c): network co-op, through
+the host flow Online Games' CREATE GAME opens (Select Map, GAME SETUP, the
+lobby), with Select Map on the campaign's levels alone, the first chosen
+(ui_widget_port_map_select_over_coop: the Multiplayer menu on ONLINE CO-OP
+under it). #1252 */
+boolean pc_menus_coop_online(void)
+{
+	/* (not on the original Xbox, which hosts no network co-op: Delta's
+	platform policy, xbox_coop.c) */
+#if defined(HALO_GAME_BROWSER) && !defined(HALO_XBOX_CONSOLE)
+	boolean browser_screen_create_coop_game(void);
+
+	if (browser_screen_create_coop_game())
+		return TRUE;
+#endif
+	return campaign_fail();
+}
+
 /* ---------- Controls Setup: the keyboard and mouse's controls
 (port/linux/include/halo_keyboard.h), shown a group at a time, two
 bindings each */
 
 #define CONTROL_BINDINGS 2
-#define CONTROL_ROWS 7
+#define CONTROL_ROWS 9
 #define CONTROL_NAME_LENGTH 32
 
 static struct
@@ -2887,8 +3471,10 @@ static struct
 	{ "controls.strafe_right", L"STRAFE RIGHT", 0 },
 	{ "controls.jump", L"JUMP", 0 },
 	{ "controls.crouch", L"CROUCH", 0 },
+	{ "controls.walk", L"WALK", 0 },
 	{ "controls.fire", L"FIRE", 1 },
 	{ "controls.throw_grenade", L"THROW GRENADE", 1 },
+	{ "controls.vehicle_secondary_fire", L"VEHICLE ALT FIRE", 1 },
 	{ "controls.melee", L"MELEE", 1 },
 	{ "controls.reload", L"RELOAD", 1 },
 	{ "controls.zoom", L"ZOOM", 1 },
@@ -3516,9 +4102,10 @@ static char const *controls_page_view(struct widget_instance *list)
 {
 	if (controls_device_shown(list) == _controls_device_keyboard_mouse)
 		return spinner_shown(list, "group_spinner") == CONTROL_GROUP_MOUSE ? "mouse" : "keyboard";
-#ifdef HALO_SWITCH_CONSOLE
-	/* port: the controller's third page, the gyroscope's settings (the
-	Switch's rows: tools/switch_menus.py in its port) */
+#ifdef HALO_PORT_GYRO_AIM
+	/* port: the controller's third page, the gyroscope's settings
+	(tools/port_settings.py's GYRO_ROWS; the Switch's own rows:
+	tools/switch_menus.py in its port) */
 #ifdef __SWITCH2__
 	if (spinner_shown(list, "page_spinner") == 3)
 		return "nm";
@@ -3661,7 +4248,7 @@ static void controls_page_update(struct widget_instance *list)
 	else if (focused == named(list, "op_page", 0))
 #ifdef __SWITCH2__
 		line = "Choose controller settings, buttons, gyro or Joy-Con mouse.";
-#elif defined(HALO_SWITCH_CONSOLE)
+#elif defined(HALO_PORT_GYRO_AIM)
 		line = "Choose the controller's settings, buttons or gyro.";
 #else
 #line 2888
@@ -3727,7 +4314,7 @@ static boolean controls_page_defaults(struct widget_instance *widget)
 		return TRUE;
 	}
 	settings_each_in_view(list, "gamepad", setting_default_show);
-#ifdef HALO_SWITCH_CONSOLE
+#ifdef HALO_PORT_GYRO_AIM
 	settings_each_in_view(list, "gyro", setting_default_show);
 #endif
 #line 2940
@@ -3854,6 +4441,7 @@ boolean ui_widget_port_open(struct widget_instance *widget, char const *name, bo
 boolean network_game_client_advertised_game_in_progress(void *client, struct advertised_game *game);
 #ifdef HALO_GAME_BROWSER
 boolean network_game_client_advertised_game_opence_server(void *client, struct advertised_game *game);
+char const *network_game_client_advertised_game_project(void *client, struct advertised_game *game);
 #endif
 boolean ui_widget_port_join(struct widget_instance *widget, void *advertised_game, char const *lobby_name,
 	boolean *widget_deleted);
@@ -5579,8 +6167,8 @@ static int lobby_browser_version_state(struct p2p_listing const *game, short *ve
 	return browser_game_version_state(listed);
 }
 
-/* the Rules line's host, when the list has it (docs/delta.md, Delta List):
-" (MAC HOST, DELTA)", " (DEDICATED, LINUX, DELTA)", " (OPENCE LEGACY, NETWORK
+/* the Rules line's host, when the list has it (docs/delta/list.md, Delta
+List): " (MAC HOST, DELTA)", " (DEDICATED, LINUX, DELTA)", " (LEGACY, NETWORK
 32)"; a listing the list lacks while it answers is OpenCE's; "" if not known */
 static void lobby_browser_host_text(struct p2p_listing const *game, wchar_t *text, short size)
 {
@@ -5598,9 +6186,9 @@ static void lobby_browser_host_text(struct p2p_listing const *game, wchar_t *tex
 		if (config_boolean("network.online") && config_boolean("network.public_lobby") &&
 			browser_list_status() == BROWSER_LIST_ANSWERED)
 		{
-			usnprintf(text, size - 1, L" (%sOPENCE LEGACY, NETWORK %d%s)",
-				game->dedicated && !game->opence_server ? L"DEDICATED, " : L"",
-				game->version, game->opence_server ? L", " JOIN_WIDE(HOST_LABEL_OPENCE_SERVER) : L"");
+			usnprintf(text, size - 1, L" (%s, NETWORK %d)",
+				game->opence_server ? JOIN_WIDE(HOST_LABEL_OPENCE_SERVER) : game->dedicated ? L"DEDICATED, LEGACY" : L"LEGACY",
+				game->version);
 			text[size - 1] = 0;
 		}
 		/* (and with the list down, by its listing alone) */
@@ -5619,9 +6207,10 @@ static void lobby_browser_host_text(struct p2p_listing const *game, wchar_t *tex
 		listed->badge == _server_badge_tier_community ? L"COMMUNITY SERVER" :
 		dedicated ? (listed->hosting == BROWSER_HOSTING_OFFICIAL ? L"OFFICIAL SERVER" : L"DEDICATED") : L"",
 		dedicated && platform[0] ? L", " : L"", platform, !dedicated && platform[0] ? L" HOST" : L"",
-		(dedicated || platform[0]) && listed->protocol ? L", " : L"",
+		(dedicated || platform[0]) && listed->protocol &&
+			!(listed->protocol == BROWSER_PROTOCOL_OPENCE && listed->opence_server) ? L", " : L"",
 		listed->protocol == BROWSER_PROTOCOL_DELTA ? L"DELTA" : L"",
-		listed->protocol == BROWSER_PROTOCOL_OPENCE ? L"OPENCE LEGACY" : L"");
+		listed->protocol == BROWSER_PROTOCOL_OPENCE && !listed->opence_server ? L"LEGACY" : L"");
 	/* (its network version: an OpenCE host's always, a Delta host's when not this build's) */
 	if (listed->version && (listed->protocol == BROWSER_PROTOCOL_OPENCE ||
 		(listed->protocol == BROWSER_PROTOCOL_DELTA && listed->version != delta_legacy_announce())))
@@ -5705,6 +6294,32 @@ static int lobby_browser_version_state(struct p2p_listing const *game, short *ve
 	return browser_version_state(game->version);
 }
 #endif
+
+/* only the games this build can join (game_list_rules.h): a game the list
+has by the list's word (browser_game_shown), a listing it lacks by its own
+number (browser_version_shown), old builds' too; every game with
+debug.show_all_games. Never a game of a blocked name (browser_name_blocked_text) */
+static void lobby_browser_joinable_games(void)
+{
+	short index, kept;
+
+	for (index = kept = 0; index < lobby_browser.count; index++)
+	{
+#ifdef HALO_GAME_BROWSER
+		struct browser_game const *listed = lobby_browser_listed_game(&lobby_browser.games[index]);
+		int shown = listed ? browser_game_shown(listed) : browser_version_shown(lobby_browser.games[index].version);
+#else
+		int shown = browser_version_shown(lobby_browser.games[index].version);
+#endif
+
+		if (shown && (browser_name_blocked_text(lobby_browser.games[index].name) ||
+			browser_name_blocked_text(lobby_browser.games[index].name_utf8)))
+			shown = 0;
+		if (shown)
+			lobby_browser.games[kept++] = lobby_browser.games[index];
+	}
+	lobby_browser.count = kept;
+}
 
 /* why a game of another network version is not joined (state from
 lobby_browser_version_state), as every list says it (halo_join_reasons.h) */
@@ -5806,6 +6421,7 @@ static void lobby_browser_update(struct widget_instance *list)
 	lobby_browser.count = lobby_browser_valid_games(lobby_browser.games,
 		(short)p2p_lobby_games(lobby_browser.games, LOBBY_BROWSER_GAMES));
 	lobby_browser_add_listed();
+	lobby_browser_joinable_games();
 	lobby_browser_sort();
 	focused = lobby_browser_rows_place(list);
 	/* (the first game found takes the focus from the buttons, which had it
@@ -6235,6 +6851,197 @@ static boolean password_screen_edit(struct widget_instance *row, boolean *widget
 	return TRUE;
 }
 
+/* ---- the Custom Edition menus' DIRECT IP (and the Chupathingy menus', which
+System Link's X opens: menu_tags.c): a game joined by its address, as
+direct_join.c joins it. SERVER ADDRESS takes the address (the keyboard
+types into it; a controller gets the on-screen keyboard), shown as stars
+once entered (a host name as it is). The PC version's PASSWORD row is
+RECENT here (a system link join has no password): A goes through the
+addresses joined before, by their names (Saved server 1, ...), never the
+addresses; one chosen is what JOIN joins. The help line says how the join
+goes (direct_join_status) */
+
+#ifdef HALO_GAME_BROWSER
+#define DIRECT_IP_KEYBOARD_LENGTH 32
+/* the help line's characters before it wraps (its box: the screen's own
+help's widest line) */
+#define DIRECT_IP_HELP_LINE 50
+#define DIRECT_IP_HELP "pc\\main_menu\\multiplayer_type_select\\direct_ip\\cap_direct_ip_options"
+
+static struct
+{
+	/* the address typed (never shown again once entered) */
+	char text[DIRECT_JOIN_TEXT_SIZE];
+	/* the recent address chosen (NONE: the one typed) */
+	short recent;
+	/* the on-screen keyboard up for it, and its text */
+	boolean keyboard;
+	wchar_t keyboard_text[DIRECT_IP_KEYBOARD_LENGTH];
+} direct_ip;
+
+static void direct_ip_typed(char const *text)
+{
+	snprintf(direct_ip.text, sizeof(direct_ip.text), "%s", text);
+	if (text[0])
+		direct_ip.recent = NONE;
+}
+
+/* "direct ip connect init" */
+static boolean direct_ip_initialize(void)
+{
+	csmemset(direct_ip.text, 0, sizeof(direct_ip.text));
+	direct_ip.keyboard = FALSE;
+	/* (the last one joined, ready for JOIN: a LAN party's host again) */
+	direct_ip.recent = direct_join_saved_count() ? 0 : NONE;
+	direct_join_screen_alive();
+	return TRUE;
+}
+
+/* "direct ip connect update": the rows' values, the help line */
+static void direct_ip_update(struct widget_instance *list)
+{
+	struct widget_instance *address_row = named(list, "op_server_address", 0);
+	struct widget_instance *help = list->parameters.list.extended_description;
+	char name[DIRECT_JOIN_NAME_SIZE + 16];
+	wchar_t text[DIRECT_JOIN_STATUS_SIZE];
+	short index;
+
+	direct_join_screen_alive();
+	/* (the on-screen keyboard's words, once it closes with them) */
+	if (direct_ip.keyboard && !virtual_keyboard_active())
+	{
+		direct_ip.keyboard = FALSE;
+		if (virtual_keyboard_last_exit_saved_text())
+		{
+			char typed[DIRECT_IP_KEYBOARD_LENGTH];
+
+			for (index = 0; direct_ip.keyboard_text[index] && index < DIRECT_IP_KEYBOARD_LENGTH - 1; index++)
+				typed[index] = direct_ip.keyboard_text[index] < 0x80 ? (char)direct_ip.keyboard_text[index] : '?';
+			typed[index] = 0;
+			direct_ip_typed(typed);
+			csmemset(typed, 0, sizeof(typed));
+		}
+		csmemset(direct_ip.keyboard_text, 0, sizeof(direct_ip.keyboard_text));
+	}
+	if (direct_ip.recent >= direct_join_saved_count())
+		direct_ip.recent = NONE;
+	if (text_field_editing(address_row))
+		text_field_show(named(list, "server_address_value_label", 0), "", TRUE);
+	else
+	{
+		if (direct_ip.recent != NONE)
+			direct_join_saved_name(direct_ip.recent, name, sizeof(name));
+		else
+			direct_address_shown(direct_ip.text, name, sizeof(name));
+		text_field_show(named(list, "server_address_value_label", 0), name, FALSE);
+	}
+	if (direct_ip.recent == NONE || !direct_join_saved_name(direct_ip.recent, name, sizeof(name)))
+		snprintf(name, sizeof(name), "NONE");
+	text_field_show(named(list, "server_password_value_label", 0), name, FALSE);
+	/* (how the join goes, else the screen's own line) */
+	if (help)
+	{
+		char const *status = direct_join_status();
+
+		if (status[0])
+		{
+			short used = 0, line = 0;
+			char const *word = status;
+
+			/* (wrapped at a space before the box's edge, a line break as
+			the menus' strings have it: a refusal's sentence is never cut) */
+			while (*word && used < DIRECT_JOIN_STATUS_SIZE - 3)
+			{
+				short length = (short)strcspn(word, " ");
+
+				if (line && line + 1 + length > DIRECT_IP_HELP_LINE)
+				{
+					text[used++] = L'\r';
+					text[used++] = L'\n';
+					line = 0;
+				}
+				else if (line)
+				{
+					text[used++] = L' ';
+					line++;
+				}
+				for (index = 0; index < length && used < DIRECT_JOIN_STATUS_SIZE - 3; index++)
+					text[used++] = (wchar_t)(unsigned char)word[index];
+				line = (short)(line + length);
+				word += length;
+				while (*word == ' ')
+					word++;
+			}
+			text[used] = 0;
+		}
+		else
+			string_get(DIRECT_IP_HELP, 0, text);
+		text_set_length(named(help, "direct_ip_help_text", 0), text, DIRECT_JOIN_STATUS_SIZE);
+	}
+}
+
+/* "direct ip edit field": A on SERVER ADDRESS types an address (a new one:
+the one before is never shown to edit), on RECENT the next saved one */
+static boolean direct_ip_edit(struct widget_instance *widget)
+{
+	struct widget_instance *screen = screen_of(widget);
+	struct widget_instance *row = named(screen, "op_server_address", 0);
+
+	if (widget->name && strstr(widget->name, "password"))
+	{
+		short count = direct_join_saved_count();
+
+		if (!count)
+			return campaign_fail();
+		direct_ip.recent = direct_ip.recent == NONE ? 0 : direct_ip.recent + 1 < count ? direct_ip.recent + 1 : NONE;
+		if (direct_ip.recent != NONE)
+			csmemset(direct_ip.text, 0, sizeof(direct_ip.text));
+		ui_play_audio_feedback_sound(SOUND_FORWARD);
+		return TRUE;
+	}
+	if (!row)
+		return FALSE;
+	if (text_field_editing(row))
+	{
+		text_field_end(TRUE);
+		return TRUE;
+	}
+	if (direct_join_active())
+		direct_join_cancel();
+	/* (the keys type already; a controller gets the on-screen keyboard) */
+	if (ui_overlay_keyboard())
+	{
+		text_field_begin(row, "", DIRECT_JOIN_TEXT_SIZE - 1, direct_ip_typed);
+		return TRUE;
+	}
+	csmemset(direct_ip.keyboard_text, 0, sizeof(direct_ip.keyboard_text));
+	direct_ip.keyboard = virtual_keyboard_launch_plain(direct_ip.keyboard_text, sizeof(direct_ip.keyboard_text),
+		L"Address");
+	return direct_ip.keyboard;
+}
+
+/* "direct ip connect go" on DIRECT IP's JOIN: the address typed, else the
+recent one chosen, joined (direct_join.c says how it goes) */
+static boolean direct_ip_go(struct widget_instance *widget)
+{
+	struct widget_instance *row = named(screen_of(widget), "op_server_address", 0);
+	boolean started;
+
+	if (row && text_field_editing(row))
+		text_field_end(TRUE);
+	if (direct_join_active())
+		return TRUE;
+	if (!direct_ip.text[0] && direct_ip.recent != NONE)
+		started = direct_join_saved_start(direct_ip.recent);
+	else
+		started = direct_join_start(direct_ip.text);
+	if (!started)
+		return campaign_fail();
+	ui_play_audio_feedback_sound(SOUND_FORWARD);
+	return TRUE;
+}
+#endif
+
 /* "gamespy screen update": the games' rows (name, map, gametype, players),
 the one chosen's line, the counts over the titles (the PC version's: its
 players, page, servers) */
@@ -6306,14 +7113,25 @@ static void browser_update(struct widget_instance *list)
 		text[NUMBEROF(text) - 1] = 0;
 		text_set(named(list, "ticker_player_info", 0), text);
 		/* (an OpenCE dedicated server's game, by its advertisement: the
-		lists' neutral label) */
+		lists' neutral label; or the project of a host of another project's
+		code, by its Delta tag) */
 		text[0] = 0;
 #ifdef HALO_GAME_BROWSER
-		if (multiplayer.mode != _multiplayer_mode_server_browser && multiplayer.game_count &&
-			network_game_client_advertised_game_opence_server(global_network_game_client_get(),
-				multiplayer.games[multiplayer.game_chosen]))
+		if (multiplayer.mode != _multiplayer_mode_server_browser && multiplayer.game_count)
 		{
-			usnprintf(text, NUMBEROF(text) - 1, L"%s", JOIN_WIDE(HOST_LABEL_OPENCE_SERVER));
+			struct advertised_game *chosen = multiplayer.games[multiplayer.game_chosen];
+			char const *project = network_game_client_advertised_game_project(global_network_game_client_get(), chosen);
+
+			if (network_game_client_advertised_game_opence_server(global_network_game_client_get(), chosen))
+				usnprintf(text, NUMBEROF(text) - 1, L"%s", JOIN_WIDE(HOST_LABEL_OPENCE_SERVER));
+			else if (project)
+			{
+				int index;
+
+				for (index = 0; project[index] && index < (int)NUMBEROF(text) - 1; index++)
+					text[index] = (wchar_t)(unsigned char)project[index];
+				text[index] = 0;
+			}
 		}
 #endif
 		text[NUMBEROF(text) - 1] = 0;
@@ -6486,6 +7304,24 @@ boolean pc_menu_setup_offered(void)
 #endif
 }
 
+/* the menus' own map didn't load (main_new_map: a pack's maps the game can't
+read): the setup screen, which shows the folder's maps and why, rather than a
+blue screen. FALSE in a run nobody watches and in the builds without it */
+boolean pc_menu_setup_after_failed_menus(char const *map_name)
+{
+#ifdef HALO_LAUNCHER
+	extern BOOL platform_run_is_unwatched(void);
+
+	if (platform_run_is_unwatched())
+		return FALSE;
+	platform_log("the menus' map '%s' doesn't load: starting again on the setup screen", map_name);
+	return launcher_restart_to_setup() != 0;
+#else
+	(void)map_name;
+	return FALSE;
+#endif
+}
+
 /* "port setup open" (its A) */
 boolean pc_menu_setup_open(void)
 {
@@ -6635,6 +7471,39 @@ static short lobby_local_player_count(void)
 	return count;
 }
 
+/* the players of a split screen game of this machine alone (the Xbox
+menus' split screen setup), from its network game: a map's pause menu is
+made while it loads, before the game has its local players
+(players_port_local_player_count is 0 then), and the setup has no lobby or
+client players to count. The multiplayer bots, machines of their own, are
+not players at this machine */
+#if HALO_MPBOTS
+int mpbots_machine_is_bot(long machine_index);
+#endif
+static short split_local_player_count(void)
+{
+	void *server = global_network_game_server_get();
+	struct network_game *game;
+	short index, count = 0;
+
+	if (!server || !network_game_is_splitscreen_local())
+		return 0;
+	game = network_game_server_get_game(server);
+	for (index = 0; game && index < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; index++)
+	{
+		struct network_player *player = &game->players[index];
+
+		if (!network_player_is_valid(player))
+			continue;
+#if HALO_MPBOTS
+		if (mpbots_machine_is_bot(player->machine_index))
+			continue;
+#endif
+		count++;
+	}
+	return count;
+}
+
 /* (xinput_sdl.c) whether this machine has, or is adding, a second player: co-op,
 or split screen in a network game (a player who quit keeps their part of the
 screen until the game ends). Then one gamepad is its own controller, not
@@ -6642,7 +7511,40 @@ sharing player 1's with the keyboard */
 unsigned char pc_menu_split_players(void)
 {
 	return player_spawn_count >= 2 || lobby_join.adding || lobby_join.controller != NONE ||
-		lobby_local_player_count() >= 2 || players_port_local_player_count() >= 2;
+		lobby_local_player_count() >= 2 || players_port_local_player_count() >= 2 ||
+		split_local_player_count() >= 2;
+}
+
+/* the split screen setup's SELECT PROFILE: a box for each controller,
+whose A joins its player */
+#define SPLIT_SETUP_SCREEN \
+	"ui\\shell\\main_menu\\multiplayer_type_select\\split_screen\\4way_profile_select\\4way_start2join_screen"
+
+/* (xinput_sdl.c) whether the split screen setup's SELECT PROFILE is up.
+Asked on every input poll while one gamepad is connected, in game too, so it
+looks at the screen that is up (one name compare) rather than walking every
+tag with tag_loaded. ui_widget_port_active_screen_tag is built only with the
+Guide (ui_widget.c): the desktop and Android. The dedicated servers and the
+consoles, which have no keyboard player to set apart, say no */
+unsigned char pc_menu_split_setup_shown(void)
+{
+#if defined(HALO_GUIDE) && (!defined(HALO_MCC) || HALO_MCC)
+	extern long ui_widget_port_active_screen_tag(void);
+	extern char *tag_get_name(long tag_index);
+	extern unsigned long tag_get_group_tag(long tag_index);
+	long tag = ui_widget_port_active_screen_tag();
+
+	return tag != NONE && tag_get_group_tag(tag) == 'DeLa' && !_stricmp(tag_get_name(tag), SPLIT_SETUP_SCREEN);
+#else
+	return FALSE;
+#endif
+}
+
+/* (xinput_sdl.c) whether the controller has joined multiplayer on this
+machine, or plays in the network game */
+unsigned char pc_menu_controller_joined(short controller)
+{
+	return controller >= 0 && controller < MAXIMUM_LOCAL_PLAYERS && lobby_controller_playing(controller);
 }
 
 /* the lobby's widget that has the focus (the one a press goes to) */
@@ -7208,7 +8110,11 @@ place) */
 
 boolean ui_widget_port_gametype_edit_begin(long profile_index);
 boolean ui_widget_port_gametype_save(struct widget_instance *widget, boolean *widget_deleted);
-boolean ui_widget_port_game_variant_set(struct game_variant *variant, struct game_variant_options const *options);
+boolean ui_widget_port_game_variant_set(struct game_variant *variant, struct game_variant_options const *options,
+	byte const *modes);
+byte *player_ui_get_edit_mode_options(void);
+void player_ui_set_game_mode_options(byte const *modes);
+byte const *player_ui_get_game_mode_options(void);
 boolean ui_widget_port_gametype_delete(long profile_index);
 
 #define GAMETYPE_EDIT_ROWS 11
@@ -7225,6 +8131,8 @@ static struct
 	boolean setup;
 	struct game_variant setup_variant;
 	struct game_variant_options setup_options;
+	/* (and the gametype's further options, the game modes layer's) */
+	byte setup_modes[16];
 	/* the vehicle screen's side shown */
 	short vehicle_side;
 } gametype_edit = { { 0 }, 0, 0, 0, TRUE, NONE, FALSE };
@@ -7239,6 +8147,12 @@ static struct game_variant_options *edit_options(void)
 	return gametype_edit.setup ? &gametype_edit.setup_options : player_ui_get_edit_playlist_options();
 }
 
+/* (the further options being edited: the game modes layer's 16 bytes) */
+static byte *edit_modes(void)
+{
+	return gametype_edit.setup ? gametype_edit.setup_modes : player_ui_get_edit_mode_options();
+}
+
 enum
 {
 	_option_long,		/* a long of the variant */
@@ -7247,7 +8161,8 @@ enum
 	_option_health,		/* the variant's health, tenths */
 	_option_short,		/* a short of the options */
 	_option_option_byte,	/* a byte of the options */
-	_option_radar		/* the options' radar players, and the variant's flag */
+	_option_radar,		/* the options' radar players, and the variant's flag */
+	_option_mode_byte	/* a byte of the further options (the game modes layer's) */
 };
 
 struct gametype_option
@@ -7352,6 +8267,11 @@ static struct gametype_option const gametype_options[] =
 	/* vehicle options (the side's set and counts: vehicles_update) */
 	{ "vehicles_respawn_spinner", _option_short, OPTIONS_FIELD(vehicle_respawn_time), 0, 7,
 		{ 0, 30, 60, 90, 120, 180, 300 } },
+	/* the game modes layer's (docs/modes.md): Slayer's MODE (NONE, SWAT) and
+	the player options' HARDCORE (OFF, ON), bytes 0 and 1 of the further
+	options */
+	{ "mode_spinner", _option_mode_byte, 0, 0, 2, { 0, 1 } },
+	{ "hardcore_spinner", _option_mode_byte, 1, 0, 2, { 0, 1 } },
 };
 
 /* (an instance's name is its definition's cut to 31 characters:
@@ -7371,7 +8291,7 @@ static struct gametype_option const *gametype_option_named(char const *spinner)
 }
 
 static long gametype_option_value(struct gametype_option const *option, struct game_variant *variant,
-	struct game_variant_options *options)
+	struct game_variant_options *options, byte const *modes)
 {
 	byte *v = (byte *)variant;
 	byte *o = (byte *)options;
@@ -7385,18 +8305,23 @@ static long gametype_option_value(struct gametype_option const *option, struct g
 	case _option_short: return *(short *)(o + option->offset);
 	case _option_option_byte: return o[option->offset];
 	case _option_radar: return options->radar_players;
+	case _option_mode_byte: return modes ? modes[option->offset] : 0;
 	}
 	return 0;
 }
 
 static void gametype_option_value_set(struct gametype_option const *option, long value, struct game_variant *variant,
-	struct game_variant_options *options)
+	struct game_variant_options *options, byte *modes)
 {
 	byte *v = (byte *)variant;
 	byte *o = (byte *)options;
 
 	switch (option->kind)
 	{
+	case _option_mode_byte:
+		if (modes)
+			modes[option->offset] = (byte)value;
+		break;
 	case _option_long: *(long *)(v + option->offset) = value; break;
 	case _option_byte: v[option->offset] = (byte)value; break;
 	case _option_flag:
@@ -7443,6 +8368,7 @@ static void gametype_options_each(struct widget_instance *list, boolean save)
 {
 	struct game_variant *variant = edit_variant();
 	struct game_variant_options *options = edit_options();
+	byte *modes = edit_modes();
 	struct widget_instance *row;
 
 	if (!variant || !options)
@@ -7463,11 +8389,11 @@ static void gametype_options_each(struct widget_instance *list, boolean save)
 			{
 				short index = (short)PIN(spinner->parameters.list.selected_index, 0, option->count - 1);
 
-				gametype_option_value_set(option, option->values[index], variant, options);
+				gametype_option_value_set(option, option->values[index], variant, options, modes);
 			}
 			else
 				spinner->parameters.list.selected_index =
-					gametype_option_index(option, gametype_option_value(option, variant, options));
+					gametype_option_index(option, gametype_option_value(option, variant, options, modes));
 		}
 	}
 }
@@ -7627,6 +8553,7 @@ static void gametype_setup_begin(void)
 	if (!player_ui_game_variant_specified(&gametype_edit.setup_variant))
 		return;
 	gametype_edit.setup_options = *player_ui_get_game_variant_options();
+	csmemcpy(gametype_edit.setup_modes, player_ui_get_game_mode_options(), sizeof(gametype_edit.setup_modes));
 	gametype_edit.setup = TRUE;
 	gametype_edit.vehicle_side = 0;
 }
@@ -7639,7 +8566,8 @@ static void gametype_setup_end(void)
 static boolean gametype_setup_apply(void)
 {
 	boolean applied = !gametype_edit.setup ||
-		ui_widget_port_game_variant_set(&gametype_edit.setup_variant, &gametype_edit.setup_options);
+		ui_widget_port_game_variant_set(&gametype_edit.setup_variant, &gametype_edit.setup_options,
+			gametype_edit.setup_modes);
 
 	gametype_edit.setup = FALSE;
 	return applied;
@@ -7899,12 +8827,13 @@ with it), the internet play port, the game type (left and right choose
 another, Y or A edits it), and the host's rules of config.toml
 (network.team_change and its margin, network.chat_filter,
 network.block_mouse_aim_assist, network.allow_player_names,
-network.allow_follow_camera), written as START GAME (A) opens the lobby.
+network.allow_follow_camera, network.air_turn_aim, network.opence_welcome), written as START GAME (A)
+opens the lobby.
 The host's rules are a nested list, as the settings screens' are: HOST
 RULES opens it, and B goes back out of it. B leaves them as they were.
 
 The editor shows every setting of the game type, as the dedicated server's
-game type files have them (server/src/server_config.c's table), a page at
+game type files have them (port/linux/host/server_config.c's table), a page at
 a time (GENERAL, PLAYERS, WEAPONS, VEHICLES, INDICATORS: each page its own
 screen, which the bumpers replace with the next). A saves it: as a file of
 the save folder's gametypes/ and as a saved gametype of its name
@@ -7945,6 +8874,8 @@ enum
 	_host_row_aim_assist,
 	_host_row_player_names,
 	_host_row_follow_camera,
+	_host_row_air_turn_aim,
+	_host_row_opence_welcome,
 	/* (the row that opens the host's rules, those above) */
 	_host_row_rules,
 	_host_row_start,
@@ -7955,7 +8886,7 @@ static wchar_t const *const host_row_labels[NUMBER_OF_HOST_ROWS] =
 {
 	L"GAME NAME:", L"MAX PLAYERS:", L"PUBLIC LOBBY:", L"PASSWORD:", L"PORT:", L"GAME TYPE:", L"TEAM SWITCHING:",
 	L"TEAM SWITCH MARGIN:", L"CHAT FILTER:", L"MOUSE AIM ASSIST:", L"PLAYER NAMES:",
-	L"FOLLOW CAMERA:", L"HOST RULES", L"START GAME",
+	L"FOLLOW CAMERA:", L"180 GLITCH:", L"LEGACY WELCOME:", L"HOST RULES", L"START GAME",
 };
 
 /* the editor's pages, by their screens' names */
@@ -7986,6 +8917,8 @@ static struct
 	boolean block_aim_assist;
 	boolean player_names;
 	boolean follow_camera;
+	boolean air_turn_aim;
+	boolean opence_welcome;
 	long port;
 	/* the rows shown, in their places */
 	short rows[64];
@@ -8005,7 +8938,7 @@ static struct
 	struct game_variant base_variant;
 	struct game_variant_options base_options;
 #endif
-} host_setup = { NULL, 0, 1, TRUE, FALSE, FALSE, FALSE, 0, { 0 }, 0, 0, 0, { 0 }, 0 };
+} host_setup = { NULL, 0, 1, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, 0, { 0 }, 0, 0, 0, { 0 }, 0 };
 
 long config_integer(char const *name);
 
@@ -8130,6 +9063,8 @@ static void host_setup_read(void)
 	host_setup.block_aim_assist = config_boolean("network.block_mouse_aim_assist") != 0;
 	host_setup.player_names = config_boolean("network.allow_player_names") != 0;
 	host_setup.follow_camera = config_boolean("network.allow_follow_camera") != 0;
+	host_setup.air_turn_aim = config_boolean("network.air_turn_aim") != 0;
+	host_setup.opence_welcome = config_boolean("network.opence_welcome") != 0;
 	host_setup.port = PIN(config_integer("network.tunnel_port"), 0, 65535);
 }
 
@@ -8142,7 +9077,7 @@ static boolean host_listing_shown(void)
 /* whether a row is one of the host's rules (HOST RULES' nested list) */
 static boolean host_rules_row(short row)
 {
-	return row >= _host_row_team_change && row <= _host_row_follow_camera;
+	return row >= _host_row_team_change && row <= _host_row_opence_welcome;
 }
 
 static void host_setup_rows(void)
@@ -8238,6 +9173,12 @@ static boolean host_setup_value(short row, wchar_t *text)
 	case _host_row_follow_camera:
 		ustrncpy(text, host_setup.follow_camera ? L"ALLOWED" : L"OFF", ROW_TEXT_LENGTH - 1);
 		return TRUE;
+	case _host_row_air_turn_aim:
+		ustrncpy(text, host_setup.air_turn_aim ? L"FIXED" : L"XBOX", ROW_TEXT_LENGTH - 1);
+		return TRUE;
+	case _host_row_opence_welcome:
+		ustrncpy(text, host_setup.opence_welcome ? L"ON" : L"OFF", ROW_TEXT_LENGTH - 1);
+		return TRUE;
 	case _host_row_name:
 		wide_to_text(multiplayer.game_name, ascii, sizeof(ascii));
 		for (index = 0; ascii[index] && index < ROW_TEXT_LENGTH - 1; index++)
@@ -8278,7 +9219,7 @@ static wchar_t const *host_setup_help(short row)
 	case _host_row_password:
 		return L"Required to join from the game list.";
 	case _host_row_port:
-		return host_help_with_status(L"The UDP port for hosting. Forward it on your router if friends can't join.",
+		return host_help_with_status(L"The UDP port for hosting. Forward it if friends can't join.",
 			with_status, NUMBEROF(with_status));
 	case _host_row_game_type:
 		if (hosting_cooperative())
@@ -8299,10 +9240,16 @@ static wchar_t const *host_setup_help(short row)
 		return host_setup.player_names ? L"Players can show names above heads." :
 			L"Names show only on the player aimed at, as on the Xbox.";
 	case _host_row_follow_camera:
-		return host_setup.follow_camera ? L"Players can watch a teammate while they wait to respawn." :
-			L"Only the death camera while waiting to respawn, as on the Xbox.";
+		return host_setup.follow_camera ? L"Players can watch a teammate while they respawn." :
+			L"Only the death camera while you wait, as on the Xbox.";
+	case _host_row_air_turn_aim:
+		return host_setup.air_turn_aim ? L"Shots after a mid-air turn go where players aim." :
+			L"Mid-air turn shots leave at an angle, as on the Xbox.";
+	case _host_row_opence_welcome:
+		return host_setup.opence_welcome ? L"Legacy players get one line about Chupathingy." :
+			L"Legacy players get no line from you.";
 	case _host_row_rules:
-		return L"Team switching, chat filter, aim assist, player names, follow camera.";
+		return L"Team switching, chat filter, aim assist and more.";
 	case _host_row_start:
 		return host_help_with_status(L"Open the lobby.", with_status, NUMBEROF(with_status));
 	}
@@ -8377,6 +9324,12 @@ static boolean host_setup_change(short row, short direction)
 	case _host_row_follow_camera:
 		host_setup.follow_camera = !host_setup.follow_camera;
 		return TRUE;
+	case _host_row_air_turn_aim:
+		host_setup.air_turn_aim = !host_setup.air_turn_aim;
+		return TRUE;
+	case _host_row_opence_welcome:
+		host_setup.opence_welcome = !host_setup.opence_welcome;
+		return TRUE;
 	}
 	return FALSE;
 }
@@ -8414,9 +9367,35 @@ static boolean host_setup_start(struct widget_instance *widget, boolean *widget_
 	host_write("network.block_mouse_aim_assist", host_setup.block_aim_assist ? "true" : "false");
 	host_write("network.allow_player_names", host_setup.player_names ? "true" : "false");
 	host_write("network.allow_follow_camera", host_setup.follow_camera ? "true" : "false");
+	host_write("network.air_turn_aim", host_setup.air_turn_aim ? "true" : "false");
+	host_write("network.opence_welcome", host_setup.opence_welcome ? "true" : "false");
 	snprintf(text, sizeof(text), "%ld", host_setup.port);
 	host_write("network.tunnel_port", text);
 	ui_play_audio_feedback_sound(SOUND_FORWARD);
+	/* (opened from the Chupathingy menus' lobby (its GAME SETUP), whose
+	pregame screen is right under: back to it, not a second one over it) */
+#if defined(HALO_GUIDE) && (!defined(HALO_MCC) || HALO_MCC)
+	{
+		long ui_widget_port_history_top(void);
+		long pregame = tag_loaded('DeLa', HOST_LOBBY_SCREEN);
+
+		if (pregame != NONE && ui_widget_port_history_top() == pregame)
+		{
+			ui_widget_port_go_back(widget);
+			*widget_deleted = TRUE;
+			return TRUE;
+		}
+	}
+#endif
+	/* (the Chupathingy menus' lobby over it: its countdown waits for
+	START GAME, lobby_screen.c, the game list's builds alone) */
+#ifdef HALO_GAME_BROWSER
+	{
+		void lobby_screen_hosted_opened(void);
+
+		lobby_screen_hosted_opened();
+	}
+#endif
 	return ui_widget_port_open(widget, HOST_LOBBY_SCREEN, widget_deleted);
 }
 
@@ -8442,6 +9421,10 @@ static void host_setup_defaults(void)
 		!strcmp(text, "true");
 	host_setup.player_names = config_default("network.allow_player_names", text, sizeof(text)) && !strcmp(text, "true");
 	host_setup.follow_camera = config_default("network.allow_follow_camera", text, sizeof(text)) &&
+		!strcmp(text, "true");
+	host_setup.air_turn_aim = config_default("network.air_turn_aim", text, sizeof(text)) &&
+		!strcmp(text, "true");
+	host_setup.opence_welcome = config_default("network.opence_welcome", text, sizeof(text)) &&
 		!strcmp(text, "true");
 	host_setup.port = config_default("network.tunnel_port", text, sizeof(text)) ? atol(text) : 0;
 	multiplayer.maximum_players_index = HOST_DEFAULT_MAXIMUM_PLAYERS_INDEX;
@@ -8489,9 +9472,10 @@ static short const host_page_fields[NUMBER_OF_HOST_PAGES][24] =
 	},
 };
 
-/* (GENERAL's last, past its room in the table above) */
+/* (GENERAL's last, past its room in the table above; and the game modes
+layer's MODE and HARDCORE, docs/modes.md) */
 static short const host_general_more[] = { SERVER_GAMETYPE_ODDBALL_TRAIT_WITHOUT_BALL, SERVER_GAMETYPE_RACE_TYPE,
-	SERVER_GAMETYPE_RACE_TEAM_SCORING };
+	SERVER_GAMETYPE_RACE_TEAM_SCORING, SERVER_GAMETYPE_MODE, SERVER_GAMETYPE_HARDCORE };
 
 /* the base's values, for the settings the game type does not give */
 static void host_edit_base(void)
@@ -8515,6 +9499,12 @@ static long host_edit_value(short field)
 {
 	if (host_setup.gametype.set[field])
 		return host_setup.gametype.values[field];
+	/* (the further options' settings: the base's own) */
+	if (field == SERVER_GAMETYPE_MODE || field == SERVER_GAMETYPE_HARDCORE)
+	{
+		return server_gametype_base_mode_value(PIN(host_setup.gametype.values[SERVER_GAMETYPE_BASE], 0,
+			server_builtin_count - 1), field);
+	}
 	host_edit_base();
 	return server_gametype_variant_value(field, &host_setup.base_variant, &host_setup.base_options);
 }
@@ -8536,6 +9526,9 @@ static boolean host_edit_shown(short field)
 	case SERVER_GAMETYPE_PRIMARY_WEAPON:
 	case SERVER_GAMETYPE_SECONDARY_WEAPON:
 		return host_edit_value(SERVER_GAMETYPE_LOADOUT) == _loadout_custom;
+	/* (no Hardcore on a Bomb game type) */
+	case SERVER_GAMETYPE_HARDCORE:
+		return host_edit_engine() != SERVER_ENGINE_BOMB;
 	}
 	if (field >= SERVER_GAMETYPE_RED_WARTHOG && field <= SERVER_GAMETYPE_RED_GUN_TURRET)
 		return host_edit_value(SERVER_GAMETYPE_RED_VEHICLES) == SERVER_VEHICLES_CUSTOM;
@@ -8786,6 +9779,8 @@ static void host_edit_begin(void)
 	}
 	title[index] = 0;
 	server_gametype_variant_capture(&variant, &options, title, &host_setup.gametype);
+	/* (and its further options, the game modes layer's) */
+	server_gametype_variant_capture_modes(&host_setup.gametype, player_ui_get_game_mode_options());
 	host_setup.base_cached = 0;
 	host_setup.editing = TRUE;
 }
@@ -8834,6 +9829,7 @@ static boolean host_edit_save(struct widget_instance *widget, boolean *widget_de
 {
 	struct game_variant variant;
 	struct game_variant_options options;
+	byte modes[16];
 	short index;
 
 	if (text_field_editing(NULL))
@@ -8854,6 +9850,7 @@ static boolean host_edit_save(struct widget_instance *widget, boolean *widget_de
 		return FALSE;
 	}
 	server_gametype_variant_build(&host_setup.gametype, &variant, &options);
+	server_gametype_mode_options(&host_setup.gametype, modes);
 	for (index = 0; index < NUMBEROF(variant.human_readable_game_description) - 1 && host_setup.gametype.title[index];
 		index++)
 	{
@@ -8861,7 +9858,7 @@ static boolean host_edit_save(struct widget_instance *widget, boolean *widget_de
 	}
 	for (; index < NUMBEROF(variant.human_readable_game_description); index++)
 		variant.human_readable_game_description[index] = 0;
-	ui_widget_port_game_variant_set(&variant, &options);
+	ui_widget_port_game_variant_set(&variant, &options, modes);
 	host_setup.editing = FALSE;
 	ui_play_audio_feedback_sound(SOUND_FORWARD);
 	ui_widget_port_go_back(widget);
@@ -8919,6 +9916,9 @@ static boolean host_initialize(struct widget_instance *list)
 					ui_widget_port_gametype_choose(gametypes[last]);
 			}
 		}
+		/* (debug.menu_open's "...#view=rules": HOST RULES open, to look at it) */
+		if (strstr(config_string("debug.menu_open"), "#view=rules"))
+			host_setup.rules_open = TRUE;
 		return TRUE;
 	}
 #ifdef HALO_GAME_BROWSER
@@ -9694,7 +10694,17 @@ static boolean delta_profile_choose(struct widget_instance *widget, boolean *wid
 	short section = delta_menus.section;
 
 	if (section == PROFILE_SCREEN_SECTION_PRIVACY)
+	{
+#ifdef HALO_GUIDE
+		/* (on the overlay, when display.menus_engine says so: menu_screens.c) */
+		if (menu_screens_open_in_place_of(DELTA_PRIVACY_SCREEN_NAME))
+		{
+			ui_play_audio_feedback_sound(SOUND_FORWARD);
+			return TRUE;
+		}
+#endif
 		return ui_widget_port_open(widget, DELTA_PRIVACY_SCREEN_NAME, widget_deleted);
+	}
 	if (!profile_screen_section_open(section) || !profile_screen_section_action(section))
 		ui_play_audio_feedback_sound(SOUND_ERROR);
 	return TRUE;
@@ -9962,8 +10972,23 @@ boolean pc_menu_event_function_invoke(
 		}
 		else if (!strcmp(name, "direct ip connect go"))
 		{
+#ifdef HALO_GAME_BROWSER
+			/* (DIRECT IP's JOIN; else Direct Link's PASTE LINK) */
+			if (widget->name && strstr(widget->name, "direct_ip"))
+				return direct_ip_go(widget);
+#endif
 			return direct_link_from_clipboard();
 		}
+#ifdef HALO_GAME_BROWSER
+		else if (!strcmp(name, "direct ip connect init"))
+		{
+			return direct_ip_initialize();
+		}
+		else if (!strcmp(name, "direct ip edit field"))
+		{
+			return direct_ip_edit(widget);
+		}
+#endif
 		else if (!strcmp(name, "join controller to mp game"))
 		{
 			return multiplayer_host(widget, event, controller, widget_deleted);
@@ -10061,7 +11086,9 @@ boolean pc_menu_event_function_invoke(
 #endif
 		else if (!strcmp(name, "port settings save"))
 		{
-			settings_each(screen_of(widget), setting_changed_save);
+			settings_each(screen_of(widget), setting_changed_save_preset);
+			settings_each(screen_of(widget), setting_changed_save_lighting);
+			settings_each(screen_of(widget), setting_changed_save_others);
 			platform_display_apply();
 		}
 		else if (!strcmp(name, "port settings defaults"))
@@ -10175,6 +11202,7 @@ boolean pc_menu_event_function_invoke(
 		{
 			return coop_player2_choose(controller);
 		}
+
 		else if (!strcmp(name, "request del player profile"))
 		{
 			return profile_delete_request();
@@ -10269,6 +11297,10 @@ void pc_menu_game_data_function_invoke(
 		server_settings_update(widget);
 	else if (!strcmp(name, "port password update"))
 		password_screen_update(widget);
+#ifdef HALO_GAME_BROWSER
+	else if (!strcmp(name, "direct ip connect update"))
+		direct_ip_update(widget);
+#endif
 	else if (!strcmp(name, "gamespy screen update"))
 		browser_update(widget);
 	else if (!strcmp(name, "gt edit list update"))
@@ -10317,6 +11349,10 @@ void pc_menu_game_data_function_invoke(
 		profile_gamepad_layout(widget);
 	else if (!strcmp(name, "chupathingy settings picture"))
 		chupathingy_settings_picture(widget);
+#if !defined(HALO_CONSOLE) && !defined(HALO_XBOX_CONSOLE)
+	else if (!strcmp(name, "port duct tape logo"))
+		duct_tape_logo_update(widget);
+#endif
 	else if (!strcmp(name, "port host update"))
 		host_update(widget);
 }

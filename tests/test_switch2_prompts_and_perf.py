@@ -44,7 +44,7 @@ class Switch2PromptsAndPerfTests(unittest.TestCase):
         self.assertIn("-DHALO_CONSOLE_NO_DEBUG_ASSERTS", ninja_text)
         self.assertIn("-DHALO_CONSOLE_KEEP_ASSERTS", ninja_text)
         self.assertIn("ui_fonts.c", ninja_text)
-        self.assertIn("server/src/", ninja_text)
+        self.assertIn("port/linux/host/server_commands", ninja_text)
 
     def test_switch2_build_uses_o2_optimization(self):
         build_py = (ROOT / "port/switch2/build.py").read_text(encoding="utf-8")

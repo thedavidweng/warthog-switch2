@@ -1,5 +1,6 @@
 #include <switch.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <string.h>
 #include <sys/resource.h>
@@ -86,6 +87,20 @@ int utimensat(int dirfd, const char *path, const struct timespec times[2], int f
 {
 	(void)dirfd; (void)path; (void)times; (void)flags;
 	return 0;
+}
+
+/* (the game's directory-relative file calls, posix_files.c: Newlib has no
+*at calls, so only a path from the current directory or an absolute one) */
+int mkdirat(int dirfd, const char *path, mode_t mode)
+{
+	if (dirfd != AT_FDCWD && path[0] != '/' && !strchr(path, ':')) { errno = ENOSYS; return -1; }
+	return mkdir(path, mode);
+}
+
+int fstatat(int dirfd, const char *path, struct stat *st, int flags)
+{
+	if (dirfd != AT_FDCWD && path[0] != '/' && !strchr(path, ':')) { errno = ENOSYS; return -1; }
+	return (flags & AT_SYMLINK_NOFOLLOW) ? lstat(path, st) : stat(path, st);
 }
 
 int backtrace(void **buffer, int size)

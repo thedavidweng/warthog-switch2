@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Game and display
+
+- Builds against the ChupathingyCE engine's current main (`ca96c44`) and
+  Warthog for Switch's main (`f9c03cd`). The engine's pixel shader key is
+  264 bytes now; the new fields are hashed only when set, so existing shader
+  caches keep their names.
+
 ## 0.9.2-beta.1
 
 First downloadable Warthog for Switch 2 preview. The port runs natively under

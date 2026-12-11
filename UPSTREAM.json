@@ -4,7 +4,7 @@
   "description": "The exact revisions Warthog for Switch 2 builds against and the references it was reviewed against. Every pin is a full commit hash; nothing floats. This file is the single authority for dependency versions (AGENTS.md, 'Dependency pinning authority').",
   "upstream": {
     "repository": "https://github.com/ChupathingyCE/warthog-switch",
-    "commit": "366f43cbe060fcc554c00d834075d5d8f7f8e534",
+    "commit": "f9c03cd25bbb89dab986fc36e633177b933b03b9",
     "release": "build-7",
     "version": "0.9.1a",
     "license": "GPL-3.0-or-later",
@@ -14,9 +14,9 @@
     "chupathingyce": {
       "path": "chupathingyce",
       "repository": "https://github.com/ChupathingyCE/chupathingyce.git",
-      "commit": "2e5eac00e3d6655e094fbbcd13253ac2b10ee773",
+      "commit": "ca96c4478f9a0cfdd8629bb8045a640d60b7728f",
       "license": "GPL-3.0-or-later",
-      "note": "The game engine, pinned in .gitmodules at the release v0.9.1a. Fixes the Switch needs that upstream does not have yet live in port/switch/overrides/ and leave this pin alone."
+      "note": "The game engine, pinned in .gitmodules at its main after the release v0.9.1a. Fixes the Switch needs that upstream does not have yet live in port/switch/overrides/ and leave this pin alone."
     }
   },
   "dependencies": {

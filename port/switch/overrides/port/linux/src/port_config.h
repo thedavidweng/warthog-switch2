@@ -167,6 +167,52 @@ int config_map_downloads_choose(const char *word);
 /* MAP DOWNLOADS back to its default, the older one commented out too */
 void config_map_downloads_reset(void);
 
+/* ---------- how the game starts, with more than one way to play (the
+setup screen's Play, launcher.c): launcher.mode, "ask" or the mode to
+start in. While it isn't set, an older file's launcher.mode_choice and
+launcher.default_mode (read, never written) decide, as before. While
+HALO_LAUNCHER_MODE isn't set, their environment variables each decide
+their own part over launcher.mode: HALO_LAUNCHER_MODE_CHOICE whether it
+asks, HALO_LAUNCHER_DEFAULT_MODE the mode it names */
+
+/* whether the setup screen asks each time */
+int config_launcher_mode_asks(void);
+/* the mode to start in without asking, as written ("" for none: the pack
+whose menus game.pack_menus names, else vanilla): launcher.mode's, or
+while it asks, an older file's launcher.default_mode, which Steam Deck
+Game Mode plays and Play shows first */
+const char *config_launcher_mode_named(void);
+/* whether the player answered how to start (launcher.mode set, or an
+older file's launcher.mode_choice) */
+int config_launcher_mode_answered(void);
+/* a choice made ("ask", or a mode's id): launcher.mode written, and an
+older file's launcher.mode_choice commented out where it is (nothing
+added); and with a mode, its launcher.default_mode too. Whether it was
+written */
+int config_launcher_mode_choose(const char *mode);
+
+/* ---------- 3D AUDIO (the settings rows, the pages' Audio Setup, the
+mixer: dsound_sdl.c): audio.spatial, "headphones" (the HRTF and the reverb, the
+Xbox's), "reverb", "auto" (headphones on an output named so, else reverb),
+"off", or "hrtf" (the HRTF alone). While it isn't set, an older file's
+audio.hrtf and audio.reverb (read, never written) decide, as before; and
+their environment variables, over audio.spatial, while HALO_AUDIO_SPATIAL isn't set */
+
+/* the HRTF in effect: "on", "off" or "auto" */
+const char *config_audio_hrtf(void);
+/* whether the reverb plays */
+int config_audio_reverb(void);
+/* the row's word for what is in effect: one of audio.spatial's, or "custom"
+for an older file's HRTF "auto" without the reverb; NULL where the build
+hasn't the setting */
+const char *config_audio_spatial_word(void);
+/* 3D AUDIO picked: audio.spatial written, and an older file's audio.hrtf and
+audio.reverb commented out where they are (nothing added). Whether it was
+written */
+int config_audio_spatial_choose(const char *word);
+/* 3D AUDIO back to its default, the older two commented out too */
+void config_audio_spatial_reset(void);
+
 /* ---------- the HDR row: display.hdr and display.hdr_output read as one
 ("off", "tone_mapped", "hdr_display"); both stay in config.toml */
 
@@ -246,6 +292,12 @@ enum
 /* the table's setting at index, in its order: NULL past the end, "" for one
 that is not this build's */
 const char *config_setting_name(int index);
+/* the file's section at index, in the file's order ("display", "tuning",
+...): NULL past the last */
+const char *config_section_name(int index);
+/* whether a setting of this build is an older one a newer setting took the
+place of (read for older files, never written in a new one) */
+int config_setting_retired(const char *name);
 /* a setting's kind (CONFIG_KIND_*), -1 for none of this build's */
 int config_setting_kind(const char *name);
 /* the words a setting takes (display.mode's "windowed", ...), as config.toml
