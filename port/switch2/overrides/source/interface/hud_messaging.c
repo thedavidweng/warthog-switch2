@@ -150,11 +150,17 @@ symbols in this file:
 #ifdef HALO_MEDAL_ICONS
 #include "../../port/linux/game/medal_hud.h" /* port: display.medals */
 #endif
+#ifdef HALO_HD_BUTTONS
+#include "../../port/linux/game/hud_buttons.h" /* port: input.hud_buttons */
+#endif
 
 #include <stddef.h>
 #ifdef HALO_64BIT
 #include "memory/data.h"
 #endif
+
+/* port: port/linux/src/port_config.c */
+int config_boolean(char const *name);
 
 /* ---------- constants */
 
@@ -235,8 +241,8 @@ enum hud_icon_type
 	_icon_use_equipment,
 	_icon_rotate_weapons,
 	_icon_rotate_grenades,
-	_icon_crouch,
 	_icon_zoom,
+	_icon_crouch,
 	_icon_accept,
 	_icon_back,
 	_icon_move,
@@ -523,8 +529,8 @@ static char button_mappings[_icon_custom_1 - _icon_action] =
 	4,
 	3,
 	1,
+	11, /* port: zoom, then crouch, as retail's tags and table have them */
 	10,
-	11,
 	_icon_a_button,
 	_icon_b_button,
 	_icon_left_stick,
@@ -547,6 +553,9 @@ static short hud_message_icon_shift = 0;
 static boolean hud_message_text_ink_valid = FALSE;
 static real hud_message_text_ink_x1 = 0.0f;
 static boolean hud_message_after_icon = FALSE;
+/* port: the HUD globals' button icon render_state_bitmap draws, or NONE
+for another picture (input.hud_buttons: hud_buttons.c) */
+static short hud_message_button_index = NONE;
 static real hud_message_icon_x1 = 0.0f;
 static real hud_message_icon_gap = 0.0f;
 
@@ -859,6 +868,33 @@ static void render_state_bitmap(
 		scale = local_player_count() > 1 ? 0.75f : 1.0f;
 		point.x = (short)(icon->offset.x * scale + cursor_bounds->x0 + hud_message_icon_shift);
 		point.y = (short)(cursor_bounds->y1 - icon->offset.y * scale);
+#ifdef HALO_HD_BUTTONS
+		/* port: a button in HD where the map's picture goes, at its size
+		(input.hud_buttons); the words after it keep their places */
+		{
+			real drawn_width = (clip ? (clip->x1 - clip->x0) : 1.0f) * bitmap->width * bitmap_scale * scale;
+			real drawn_height = (clip ? (clip->y1 - clip->y0) : 1.0f) * bitmap->height * bitmap_scale * scale;
+			/* (the message's fade, as a share of the messages' own color's
+			alpha: the map's pictures are drawn as bright as at full) */
+			real base_alpha = (real)((hud_globals->messaging.color.color >> 24) & 0xFF);
+			real fade = base_alpha > 0.0f ? (real)((color >> 24) & 0xFF) / base_alpha : 1.0f;
+
+			if (hud_message_button_index == NONE ||
+				!hud_buttons_draw(hud_message_button_index, (real)point.x, (real)point.y - drawn_height, drawn_width,
+					drawn_height, MIN(fade, 1.0f)))
+			{
+				hud_draw_bitmap_direct(
+					bitmap,
+					_hud_corner_bottom_left,
+					&point,
+					clip,
+					scale * bitmap_scale,
+					0.0f,
+					TEST_FLAG(icon->flags, _hud_icon_use_color_bit) ? icon->color : color,
+					FALSE);
+			}
+		}
+#else
 		hud_draw_bitmap_direct(
 			bitmap,
 			_hud_corner_bottom_left,
@@ -868,6 +904,7 @@ static void render_state_bitmap(
 			0.0f,
 			TEST_FLAG(icon->flags, _hud_icon_use_color_bit) ? icon->color : color,
 			FALSE);
+#endif
 		if (TEST_FLAG(icon->flags, _hud_icon_absolute_width_bit))
 			cursor_bounds->x0 = (short)(icon->width_offset * scale + point.x);
 		else if (clip)
@@ -1316,7 +1353,11 @@ void hud_render_timer(
 		}
 	}
 
-	if (time_code_time != NONE)
+	/* port: the time code is a tool of Bungie's: some of the campaign's
+	cutscene scripts turn it on (time_code_show), and the Xbox's game drew
+	no debug text, so the players never saw it. Drawn only with
+	debug.time_code */
+	if (time_code_time != NONE && config_boolean("debug.time_code"))
 	{
 		long stop_time = time_code_stop_time;
 
@@ -1954,8 +1995,11 @@ void hud_messaging_update(
 				pixel_color = real_argb_color_to_pixel32(&state_color);
 			}
 
+			/* port: to display.hud_safe_zone's right edge ("xbox": the
+			window's) */
+			hud_safe_zone_bounds(&line_bounds);
 			line_bounds.x0 = screen_point.x;
-			line_bounds.x1 = render.camera.window_bounds.x1 -
+			line_bounds.x1 = line_bounds.x1 -
 				render.camera.viewport_bounds.x0;
 			line_bounds.y0 = line_top;
 			line_bounds.y1 = line_top + 5 * line_height;
@@ -2148,7 +2192,15 @@ void hud_messaging_update(
 									{
 										short string_index = state_message->info[custom_index].text.string_index;
 
-										if (string_index != NONE)
+										if (string_index == HUD_STATE_TEXT_GENERIC_VEHICLE)
+										{
+											render_state_text(
+												&line_bounds,
+												&line_cursor,
+												L"vehicle",
+												FALSE);
+										}
+										else if (string_index != NONE)
 										{
 											if (state_message->info[custom_index].text.uses_scenario_names)
 											{
@@ -2311,11 +2363,14 @@ void hud_messaging_update(
 								}
 								else
 								{
+									/* port: which button it is (input.hud_buttons) */
+									hud_message_button_index = icon_index;
 									render_state_bitmap(
 										&line_bounds,
 										&line_cursor,
 										pixel_color,
 										icon);
+									hud_message_button_index = NONE;
 								}
 							}
 							else
@@ -2405,9 +2460,11 @@ void hud_messaging_update(
 				text_color.alpha *= (real)pow((double)fade, 1.9f);
 			}
 
-			message_bounds = render.camera.window_bounds;
+			/* port: to display.hud_safe_zone's right edge ("xbox": the
+			window's) */
+			hud_safe_zone_bounds(&message_bounds);
 			message_bounds.x0 = screen_point.x;
-			message_bounds.x1 = render.camera.window_bounds.x1 -
+			message_bounds.x1 = message_bounds.x1 -
 				render.camera.viewport_bounds.x0;
 			message_bounds.y0 = line_top;
 			message_bounds.y1 = line_top + line_height;

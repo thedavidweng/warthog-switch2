@@ -76,6 +76,10 @@ extern unsigned char network_aim_assist_blocked(void);
 /* port/linux/game/menu_functions.c: two or more players on this machine
 (co-op, or split screen in a network game) */
 extern unsigned char pc_menu_split_players(void);
+/* ... whether the split screen setup's SELECT PROFILE is up, and whether a
+controller has joined multiplayer on this machine (or plays in its game) */
+extern unsigned char pc_menu_split_setup_shown(void);
+extern unsigned char pc_menu_controller_joined(short controller);
 
 /* ---------- device tables */
 
@@ -101,6 +105,9 @@ static pthread_mutex_t mouse_lock = PTHREAD_MUTEX_INITIALIZER;
 static float mouse_pending_x, mouse_pending_y;
 static unsigned long mouse_polls_unconsumed = 0;
 static float mouse_wheel_accumulated = 0.0f;
+/* the wheel's turn for the console's scrollback (halo_console_wheel_steps),
+whether the mouse is captured or not */
+static float console_wheel_accumulated = 0.0f;
 /* the wheel's switch (wheel_update): when the wheel last moved, until when
 Y is held, and whether a scroll is under way */
 static Uint64 wheel_moved_ms = 0;
@@ -181,7 +188,7 @@ int halo_linux_mouse_look(short gamepad_index, float *yaw, float *pitch)
 	mouse_pending_y = 0.0f;
 	mouse_polls_unconsumed = 0;
 	pthread_mutex_unlock(&mouse_lock);
-#ifdef HALO_ANDROID
+#if defined(HALO_ANDROID) || defined(HALO_ANDROID32)
 	/* the touch controls' swipe; it is not the mouse's aiming
 	(halo_linux_mouse_aiming), so a thumb keeps the stick's magnetism */
 	touch_input_look(scale, yaw, pitch);
@@ -378,6 +385,7 @@ static void mouse_poll(const struct platform_input_state *input)
 		mouse_pending_x = 0.0f;
 		mouse_pending_y = 0.0f;
 	}
+	console_wheel_accumulated += input->mouse_wheel;
 	if (!input->mouse_released)
 	{
 		int button;
@@ -403,9 +411,14 @@ static void mouse_poll(const struct platform_input_state *input)
 			last_input_seen = TRUE;
 #endif
 		}
-		mouse_wheel_accumulated += input->mouse_wheel;
-		if (input->mouse_wheel != 0.0f)
-			wheel_moved_ms = SDL_GetTicks();
+		/* (the wheel scrolls the console while it is open, never the
+		weapons) */
+		if (!console_is_active())
+		{
+			mouse_wheel_accumulated += input->mouse_wheel;
+			if (input->mouse_wheel != 0.0f)
+				wheel_moved_ms = SDL_GetTicks();
+		}
 	}
 	pthread_mutex_unlock(&mouse_lock);
 }
@@ -574,9 +587,21 @@ each analog button), up for the game until let go of */
 static WORD guide_released_buttons;
 static unsigned int guide_released_analog;
 
+/* CONFIRM BUTTON: RIGHT while the Guide itself has the input
+(platform_guide_confirm_swap); never for the others that take it the
+Guide's way (the Forge menu, the halt screen) */
+static BOOL guide_confirm_swap;
+
+void platform_guide_confirm_swap(int swap)
+{
+	guide_confirm_swap = swap != 0;
+}
+
 void platform_guide_capture(int capture)
 {
 	guide_capture = capture != 0;
+	/* (whoever takes it now: unswapped until the Guide says otherwise) */
+	guide_confirm_swap = FALSE;
 	if (!guide_capture)
 		guide_held = 0;
 }
@@ -758,6 +783,10 @@ static void capture_asks(const struct platform_input_state *input, SDL_Gamepad *
 }
 
 #endif
+/* the keyboard's Enter and Escape this poll, while the Guide has the
+first player's input (kept out of CONFIRM BUTTON's swap) */
+static BYTE guide_key_a, guide_key_b;
+
 /* the keyboard, as the Guide reads it */
 static void guide_keyboard(const struct platform_input_state *input, XINPUT_GAMEPAD *pad)
 {
@@ -893,7 +922,8 @@ static const char *const binding_settings[NUMBER_OF_HALO_KEYBOARD_ACTIONS] =
 	"controls.jump", "controls.crouch", "controls.fire", "controls.throw_grenade", "controls.melee",
 	"controls.reload", "controls.zoom", "controls.switch_weapon", "controls.switch_grenade", "controls.action",
 	"controls.flashlight", "controls.scoreboard", "controls.pause", "controls.chat_all", "controls.chat_team",
-	"controls.chat_log", "controls.push_to_talk", "controls.voice_channel",
+	"controls.chat_log", "controls.push_to_talk", "controls.voice_channel", "controls.vehicle_secondary_fire",
+	"controls.walk",
 };
 
 static const struct
@@ -923,6 +953,21 @@ static const struct
 static int bindings[NUMBER_OF_HALO_KEYBOARD_ACTIONS][MAXIMUM_BINDINGS];
 static unsigned long bindings_read_at = (unsigned long)-1;
 static unsigned long keyboard_actions_held;
+/* the letter keys down while the menus have the keyboard (bit 0 A to bit 25
+Z: halo_keyboard_menu_letters) */
+static unsigned long menu_letters_held;
+
+/* Forge's monitor's keys (halo_keyboard.h's halo_forge_key), read as the
+actions' are */
+static const char *const forge_binding_settings[NUMBER_OF_HALO_FORGE_KEYS] =
+{
+	"controls.forge_up", "controls.forge_down", "controls.forge_fast", "controls.forge_grab", "controls.forge_rotate",
+	"controls.forge_nearer", "controls.forge_farther", "controls.forge_copy", "controls.forge_delete",
+	"controls.forge_upright", "controls.forge_speed", "controls.forge_nudge", "controls.forge_menu",
+	"controls.forge_monitor",
+};
+static int forge_bindings[NUMBER_OF_HALO_FORGE_KEYS][MAXIMUM_BINDINGS];
+static unsigned long forge_keys_held;
 
 /* (the C library's case: SDL's string functions are not the Android
 guest's) */
@@ -1051,6 +1096,33 @@ int halo_keyboard_prompts(void)
 	return platform_prompt_scheme() == 0;
 }
 
+/* a setting's keys ("Left Ctrl, C") as inputs, -1 for none */
+static void binding_read(const char *setting, int inputs[MAXIMUM_BINDINGS])
+{
+	const char *text = config_string(setting);
+	int slot;
+
+	for (slot = 0; slot < MAXIMUM_BINDINGS; slot++)
+	{
+		char name[64];
+		size_t length;
+
+		inputs[slot] = -1;
+		while (*text == ' ' || *text == ',')
+			text++;
+		length = strcspn(text, ",");
+		if (!length)
+			continue;
+		snprintf(name, sizeof(name), "%.*s", (int)length, text);
+		while (*name && name[strlen(name) - 1] == ' ')
+			name[strlen(name) - 1] = 0;
+		inputs[slot] = halo_input_from_name(name);
+		if (inputs[slot] < 0)
+			platform_log("controls: %s has no key or button named \"%s\"", setting, name);
+		text += length;
+	}
+}
+
 static void bindings_read(void)
 {
 	int action;
@@ -1059,30 +1131,24 @@ static void bindings_read(void)
 		return;
 	bindings_read_at = config_changes();
 	for (action = 0; action < NUMBER_OF_HALO_KEYBOARD_ACTIONS; action++)
+		binding_read(binding_settings[action], bindings[action]);
+	for (action = 0; action < NUMBER_OF_HALO_FORGE_KEYS; action++)
+		binding_read(forge_binding_settings[action], forge_bindings[action]);
+}
+
+int halo_keyboard_action_bound(int action)
+{
+	int slot;
+
+	if (action < 0 || action >= NUMBER_OF_HALO_KEYBOARD_ACTIONS)
+		return FALSE;
+	bindings_read();
+	for (slot = 0; slot < MAXIMUM_BINDINGS; slot++)
 	{
-		const char *text = config_string(binding_settings[action]);
-		int slot;
-
-		for (slot = 0; slot < MAXIMUM_BINDINGS; slot++)
-		{
-			char name[64];
-			size_t length;
-
-			bindings[action][slot] = -1;
-			while (*text == ' ' || *text == ',')
-				text++;
-			length = strcspn(text, ",");
-			if (!length)
-				continue;
-			snprintf(name, sizeof(name), "%.*s", (int)length, text);
-			while (*name && name[strlen(name) - 1] == ' ')
-				name[strlen(name) - 1] = 0;
-			bindings[action][slot] = halo_input_from_name(name);
-			if (bindings[action][slot] < 0)
-				platform_log("controls: %s has no key or button named \"%s\"", binding_settings[action], name);
-			text += length;
-		}
+		if (bindings[action][slot] >= 0)
+			return TRUE;
 	}
+	return FALSE;
 }
 
 static BOOL input_held(const struct platform_input_state *input, int code)
@@ -1173,6 +1239,24 @@ int halo_linux_debug_camera_input(short gamepad_index, int free_camera, int *up,
 	return middle;
 }
 
+/* whether Forge is on (game.forge): its monitor's keys are read only then */
+static BOOL forge_keys_wanted(void)
+{
+#ifdef HALO_CONSOLE_NO_FORGE
+	return FALSE;
+#else
+	static BOOL on;
+	static unsigned long read_at = (unsigned long)-1;
+
+	if (read_at != config_changes())
+	{
+		read_at = config_changes();
+		on = config_boolean("game.forge") != 0;
+	}
+	return on;
+#endif
+}
+
 /* in the game: the actions held, and the controller's Start and Back for
 the pause menu and the scoreboard */
 static void keyboard_controls(const struct platform_input_state *input, XINPUT_GAMEPAD *pad)
@@ -1210,6 +1294,50 @@ static void keyboard_controls(const struct platform_input_state *input, XINPUT_G
 	if (held & (1UL << HALO_KEYBOARD_SCOREBOARD))
 		pad->wButtons |= XINPUT_GAMEPAD_BACK;
 	keyboard_actions_held = held;
+	/* (Forge's keys: the monitor's, which only Forge reads, and only while
+	Forge is on) */
+	held = 0;
+	if (forge_keys_wanted())
+	{
+		for (action = 0; action < NUMBER_OF_HALO_FORGE_KEYS; action++)
+		{
+			for (slot = 0; slot < MAXIMUM_BINDINGS; slot++)
+			{
+				if (input_held(input, forge_bindings[action][slot]))
+					held |= 1UL << action;
+			}
+		}
+	}
+	forge_keys_held = held;
+}
+
+unsigned long halo_forge_keys(void)
+{
+	return forge_keys_held;
+}
+
+int halo_forge_key_shown(int key, char *shown, unsigned long size)
+{
+	char binding[64];
+	const char *text;
+	size_t length;
+
+	if (key < 0 || key >= NUMBER_OF_HALO_FORGE_KEYS || !size)
+		return 0;
+	text = config_string(forge_binding_settings[key]);
+	text += strspn(text, " ");
+	length = strcspn(text, ",");
+	while (length && text[length - 1] == ' ')
+		length--;
+	if (!length || length >= sizeof(binding))
+	{
+		shown[0] = 0;
+		return 0;
+	}
+	memcpy(binding, text, length);
+	binding[length] = 0;
+	halo_input_shown_name(binding, shown, size);
+	return shown[0] != 0;
 }
 
 /* text chat's typing (platform_chat_typing: chat_typing, above), and escape
@@ -1243,6 +1371,28 @@ static void chat_escape_update(const struct platform_input_state *input)
 unsigned long halo_keyboard_actions(short controller_index)
 {
 	return controller_index == 0 ? keyboard_actions_held : 0;
+}
+
+unsigned long halo_keyboard_menu_letters(void)
+{
+	return menu_letters_held;
+}
+
+/* (the letters down, while the menus drive the controller with the
+keyboard and no text box takes them) */
+static unsigned long menu_letters(const struct platform_input_state *input)
+{
+	unsigned long letters = 0;
+	int letter;
+
+	if (text_typing)
+		return 0;
+	for (letter = 0; letter < 26; letter++)
+	{
+		if (input->keys[SDL_SCANCODE_A + letter])
+			letters |= 1UL << letter;
+	}
+	return letters;
 }
 
 /* A scroll of the wheel switches weapons once: it holds Y for WHEEL_PRESS_MS
@@ -1298,8 +1448,12 @@ key:<a key's name> (a key of the
 keyboard, as SDL names it: key:C; key:W+C holds both; hold:W keeps a key
 down all its second), the mouse's (move,
 click, rclick, wheel, below), shot, fire (the trigger held all its second),
-fireshot (fire, and a shot 600 ms in), the debug camera's fly tokens
-(test_input_debug_camera) or wait (none), separated by spaces or commas */
+fireshot (fire, and a shot 600 ms in), press:<key> and type:<text>
+(keystrokes for a text box or the console: press:Ctrl+F, type:spv3:), the
+debug camera's fly tokens
+(test_input_debug_camera), aim:<x>:<y> (the mouse moved that many pixels at
+the token's start, as the game's aim takes it: test_input_aim) or wait
+(none), separated by spaces or commas */
 static char test_input_menu[4096];
 static Uint64 test_input_menu_since;
 
@@ -1392,6 +1546,44 @@ click:<x>:<y>, rclick:<x>:<y> and wheel:<notches> (positive away from the
 user), at a point of the menus' 640x480 (the middle 640 of a wide screen);
 a click moves there first and clicks 300 ms later. And shot saves the
 window to debug.screenshot_directory. Each acts once in its second. */
+static void test_input_type(const char *text)
+{
+	if (!strncmp(text, "press:", 6))
+	{
+		char names[64];
+		char *name, *next;
+		int modifiers = 0;
+		SDL_Scancode scancode = SDL_SCANCODE_UNKNOWN;
+
+		snprintf(names, sizeof(names), "%s", text + 6);
+		for (name = names; name; name = next)
+		{
+			next = strchr(name, '+');
+			if (next)
+				*next++ = 0;
+			if (!SDL_strcasecmp(name, "ctrl"))
+				modifiers |= SDL_KMOD_LCTRL;
+			else if (!SDL_strcasecmp(name, "shift"))
+				modifiers |= SDL_KMOD_LSHIFT;
+			else if (!SDL_strcasecmp(name, "alt"))
+				modifiers |= SDL_KMOD_LALT;
+			else
+				scancode = SDL_GetScancodeFromName(name);
+		}
+		if (scancode != SDL_SCANCODE_UNKNOWN)
+			platform_test_keystroke(scancode, modifiers);
+		return;
+	}
+	for (text += 5; *text; text++)
+	{
+		SDL_Keymod modifiers = SDL_KMOD_NONE;
+		SDL_Scancode scancode = SDL_GetScancodeFromKey((SDL_Keycode)(unsigned char)*text, &modifiers);
+
+		if (scancode != SDL_SCANCODE_UNKNOWN)
+			platform_test_keystroke(scancode, modifiers);
+	}
+}
+
 static void test_input_menu_pointer(void)
 {
 	static Uint64 step_done = (Uint64)-1;
@@ -1445,6 +1637,16 @@ static void test_input_menu_pointer(void)
 	{
 		if (step_done != step)
 			halo_test_screenshot();
+		step_done = step;
+		return;
+	}
+	/* (press:<keys>, a key with its modifiers, as press:Ctrl+F or
+	press:Grave, and type:<text>, its characters one after another, into
+	the keystrokes a text box and the console read: platform_test_keystroke) */
+	if (!strncmp(text, "press:", 6) || !strncmp(text, "type:", 5))
+	{
+		if (step_done != step)
+			test_input_type(text);
 		step_done = step;
 		return;
 	}
@@ -1527,6 +1729,37 @@ static void test_input_menu_keys(struct platform_input_state *input)
 		if (scancode != SDL_SCANCODE_UNKNOWN)
 			input->keys[scancode] = 1;
 	}
+}
+
+/* debug.test_input's aim:<x>:<y>: the mouse moved that many pixels at the
+token's start, added to the motion the game's aim reads
+(halo_linux_mouse_look) as mouse_poll adds a captured mouse's */
+static void test_input_aim(void)
+{
+	static Uint64 step_done = (Uint64)-1;
+	static Uint64 script_done = 0;
+	Uint64 step;
+	size_t length;
+	const char *token = test_input_menu_current(&length);
+	char text[32];
+	int x = 0, y = 0;
+
+	if (!token || length <= 4 || length >= sizeof(text) || strncmp(token, "aim:", 4))
+		return;
+	memcpy(text, token, length);
+	text[length] = 0;
+	step = (SDL_GetTicks() - test_input_menu_since) / 1000;
+	/* (once a token: a script that starts again starts its count again) */
+	if ((step_done == step && script_done == test_input_menu_since) || sscanf(text, "aim:%d:%d", &x, &y) != 2)
+		return;
+	step_done = step;
+	script_done = test_input_menu_since;
+	pthread_mutex_lock(&mouse_lock);
+	mouse_pending_x += (float)x;
+	mouse_pending_y += (float)y;
+	mouse_aimed_ms = SDL_GetTicks();
+	pthread_mutex_unlock(&mouse_lock);
+	platform_log("test input: aim %d %d", x, y);
 }
 
 /* the debug camera's tokens of debug.test_input "menu:", each the middle
@@ -1894,6 +2127,20 @@ static void test_input_gamepad(XINPUT_GAMEPAD *pad)
 		pad->bAnalogButtons[XINPUT_GAMEPAD_LEFT_TRIGGER] = 255;
 }
 
+/* the mouse wheel's whole notches since the last call, away from the
+player positive (the console's scrollback, terminal.c: it asks each frame,
+open or not, so that a turn before it opened is not kept) */
+int halo_console_wheel_steps(void)
+{
+	int steps;
+
+	pthread_mutex_lock(&mouse_lock);
+	steps = (int)console_wheel_accumulated;
+	console_wheel_accumulated -= (float)steps;
+	pthread_mutex_unlock(&mouse_lock);
+	return steps;
+}
+
 static void wheel_update(void)
 {
 	Uint64 now = SDL_GetTicks();
@@ -1916,8 +2163,7 @@ static void wheel_update(void)
 	pthread_mutex_unlock(&mouse_lock);
 }
 
-/* ---------- gamepad ports (tools/test_split_screen_input.py compiles this
-part on its own, from here to the next part) */
+/* ---------- gamepad ports */
 
 /* the gamepads' ports (their SDL ids, 0 for none): while two or more people
 play here (pc_menu_split_players), a controller keeps its port when another
@@ -1927,6 +2173,47 @@ ports follow the order the controllers were connected in */
 static SDL_JoystickID port_gamepad_ids[PORT_COUNT];
 /* the ports kept for controllers unplugged while people play */
 static BOOL port_gamepad_kept[PORT_COUNT];
+/* the gamepad made player 1's (platform_gamepad_make_first; 0 none), or the
+keyboard: the first port's while one person plays, kept once others join.
+Asked for, it waits for the gamepads to be at rest (sdl_gamepads): a
+button held as a gamepad changes port is pressed again on the new one */
+static SDL_JoystickID first_gamepad_id;
+static BOOL first_keyboard;
+static BOOL first_asked;
+static SDL_JoystickID first_asked_id;
+static BOOL first_asked_keyboard;
+
+/* the controller of the port made player 1's (-1: the keyboard and mouse,
+no gamepad on the first port then): whoever led the way to adding players
+(lobby_screen.c's ADD PLAYERS) is player 1 and the top-left quarter,
+whichever controller was connected first */
+void platform_gamepad_make_first(int port)
+{
+	if (port < 0)
+	{
+		first_asked_keyboard = TRUE;
+		first_asked_id = 0;
+		first_asked = TRUE;
+	}
+	else if (port < PORT_COUNT && port_gamepad_ids[port])
+	{
+		first_asked_keyboard = FALSE;
+		first_asked_id = port_gamepad_ids[port];
+		first_asked = TRUE;
+	}
+}
+
+/* the ports in connection order again, as before ADD PLAYERS (its preview
+backed out of, or the game it joined over): waits for the gamepads to be
+at rest, as platform_gamepad_make_first does */
+void platform_gamepad_first_reset(void)
+{
+	if (!first_gamepad_id && !first_keyboard && !first_asked)
+		return;
+	first_asked_keyboard = FALSE;
+	first_asked_id = 0;
+	first_asked = TRUE;
+}
 
 /* each listed gamepad's port (port_of; -1 for none), the gamepads listed in
 connection order; returns the number of ports in use: one past the last with
@@ -1940,15 +2227,34 @@ static int gamepad_ports_assign(const SDL_JoystickID *listed, int count, BOOL ke
 		port_of[index] = -1;
 	if (!keep)
 	{
-		/* (one person: the ports in connection order, none kept) */
+		/* (one person: the ports in connection order, none kept, but for
+		the gamepad made first, on the first port, or none there when the
+		keyboard was) */
+		int order[PORT_COUNT];
+		int ordered = 0, start = first_keyboard ? 1 : 0;
+
+		for (index = 0; index < count && index < PORT_COUNT; index++)
+		{
+			if (first_gamepad_id && listed[index] == first_gamepad_id)
+				order[ordered++] = index;
+		}
+		for (index = 0; index < count && index < PORT_COUNT; index++)
+		{
+			if (!first_gamepad_id || listed[index] != first_gamepad_id)
+				order[ordered++] = index;
+		}
 		for (port = 0; port < PORT_COUNT; port++)
 		{
-			port_gamepad_ids[port] = port < count ? listed[port] : 0;
+			port_gamepad_ids[port] = 0;
 			port_gamepad_kept[port] = FALSE;
-			if (port < count)
-				port_of[port] = port;
 		}
-		return count < PORT_COUNT ? count : PORT_COUNT;
+		for (index = 0; index < ordered && index + start < PORT_COUNT; index++)
+		{
+			port_gamepad_ids[index + start] = listed[order[index]];
+			port_of[order[index]] = index + start;
+			ports = index + start + 1;
+		}
+		return ports;
 	}
 	/* the controllers still connected keep their ports; an unplugged one's
 	port is kept for the next */
@@ -2025,6 +2331,8 @@ static BOOL gamepad_shares_first_port(int port, BOOL sharing, BOOL present, BOOL
 
 /* ---------- SDL gamepads */
 
+static BOOL gamepad_idle(SDL_Gamepad *gamepad);
+
 /* the SDL gamepads by port (NULL for a port with none: gamepad_ports_assign);
 returns the number of ports in use */
 static int sdl_gamepads(SDL_Gamepad *gamepads[PORT_COUNT])
@@ -2077,6 +2385,22 @@ static int sdl_gamepads(SDL_Gamepad *gamepads[PORT_COUNT])
 	}
 #endif
 	SDL_free(ids);
+	/* (player 1's gamepad, asked for, once every gamepad is at rest) */
+	if (first_asked)
+	{
+		BOOL idle = TRUE;
+
+		for (index = 0; index < found && idle; index++)
+			idle = gamepad_idle(listed[index]);
+		if (idle)
+		{
+			first_gamepad_id = first_asked_id;
+			first_keyboard = first_asked_keyboard;
+			first_asked = FALSE;
+			platform_log("gamepads: player 1 is %s now", first_keyboard ? "the keyboard and mouse" :
+				first_gamepad_id ? "the gamepad that led the way" : "port 1's, in connection order");
+		}
+	}
 	ports = gamepad_ports_assign(listed_ids, found, pc_menu_split_players() != 0, port_of);
 	for (index = 0; index < found; index++)
 	{
@@ -2187,16 +2511,48 @@ static BOOL gamepad_idle(SDL_Gamepad *gamepad)
 	return TRUE;
 }
 
+/* the split screen setup's SELECT PROFILE (a box for each controller):
+player 1 joined there with the keyboard or the mouse, not with the one
+gamepad, which is then its own controller, player 2's to join (#852); and
+whether player 1 had joined there at the last poll. Told apart by the
+gamepad: used in the second before player 1 joined, it was the one that
+joined; else the keyboard's Enter or a click of the mouse did (which goes
+to the menus straight, not through here: ui_widget.c) */
+static BOOL keyboard_joined_setup;
+static BOOL setup_player_1_joined;
+static Uint64 lone_gamepad_used_ms;
+
+/* whether the one gamepad is apart from the keyboard's controller while
+nobody else plays here: the keyboard joined the split screen setup as
+player 1, or the gamepad joined it (or plays) as player 2 */
+static BOOL lone_gamepad_apart(SDL_Gamepad *gamepad)
+{
+	BOOL joined = pc_menu_split_setup_shown() && pc_menu_controller_joined(0);
+	Uint64 now = SDL_GetTicks();
+
+	if (!gamepad_idle(gamepad))
+		lone_gamepad_used_ms = now;
+	if (!joined)
+		keyboard_joined_setup = FALSE;
+	else if (!setup_player_1_joined)
+		keyboard_joined_setup = !lone_gamepad_used_ms || now - lone_gamepad_used_ms > 1000;
+	setup_player_1_joined = joined;
+	return keyboard_joined_setup || pc_menu_controller_joined(1);
+}
+
 /* the gamepad of a port: the first shares port 0 with the keyboard, but for
-two or more players with one gamepad (co-op, split screen), port 1 has it
-(the keyboard's player is 1, the gamepad's 2). It changes port only at rest:
+two or more players with one gamepad (co-op, split screen, the keyboard's
+player in the split screen setup: lone_gamepad_apart), port 1 has it (the
+keyboard's player is 1, the gamepad's 2). It changes port only at rest:
 a button held across the change would be pressed again on the other port
 (the B that leaves a profile screen leaving the game as player 1's) */
 static SDL_Gamepad *port_gamepad(SDL_Gamepad *gamepads[PORT_COUNT], int count, int port)
 {
 	if (count == 1 && gamepads[0])
 	{
-		BOOL split = pc_menu_split_players() != 0;
+		/* (lone_gamepad_apart asked every time: it follows the joins) */
+		BOOL apart = lone_gamepad_apart(gamepads[0]);
+		BOOL split = pc_menu_split_players() != 0 || apart;
 
 		if (split != lone_gamepad_split && gamepad_idle(gamepads[0]))
 			lone_gamepad_split = split;
@@ -2221,29 +2577,31 @@ static void merge_button(XINPUT_GAMEPAD *pad, int analog_index, BOOL down)
 		pad->bAnalogButtons[analog_index] = 0xff;
 }
 
-#ifdef HALO_SWITCH_CONSOLE
-/* ---------- gyro aiming (the Switch)
+#ifdef HALO_PORT_GYRO_AIM
+/* ---------- gyro aiming
 
 The controller's gyroscope turns the view as well as the stick, each local
-player from their own pad: the host reads the sensor (port/switch/host/
-host_sdl2.c, host_sdl_gamepad_gyro) and gives the turn since the last call
-in radians, which player_control.c adds to the view as it adds the mouse's.
-Whether it aims is input.gyro_aim (true always, zoom only while zoomed in:
-halo_linux_gyro_zoom_only), and its horizontal and vertical sensitivity and
-invert are its own, apart from the stick's. */
-void host_sdl_gamepad_gyro(unsigned int gamepad, float *yaw, float *pitch);
+player from their own pad, as player_control.c adds the mouse's turn: the
+turn since the last call, in radians (halo_linux_gyro_look). Whether it
+aims is input.gyro_aim (true always, zoom only while zoomed in:
+halo_linux_gyro_zoom_only); its sensitivity and invert are its own, apart
+from the stick's (gyro_aim.h).
+
+With SDL's sensors (HALO_PORT_GYRO_SDL) a pad's gyroscope and accelerometer
+are turned on the first time its player's turn is asked for while gyro aim
+is on, and off again when it is turned off. Each gyroscope sample goes
+through the pad's filter (Lord BirchWood's: gyro_aim.c) as SDL's events
+bring it (platform_gamepad_sensor). On the Switch the host reads the sensor
+(port/switch/host/host_sdl2.c, host_sdl_gamepad_gyro) and gives the turn
+already added up, with its own filter. */
+#include "gyro_aim.h"
 
 static struct
 {
-	int enabled;
-	int zoom_only;
-	int invert_horizontal;
-	int invert_vertical;
-	float sensitivity_horizontal;
-	float sensitivity_vertical;
+	struct gyro_aim_settings settings;
 	unsigned long read_at;
 	int recenter_enabled;
-} gyro = { 0, 0, 0, 0, 1.0f, 1.0f, (unsigned long)-1 };
+} gyro = { { 0 }, (unsigned long)-1 };
 
 static struct switch2_gyro_recenter gyro_recenter[PORT_COUNT];
 static SDL_Gamepad *gyro_sample_source[PORT_COUNT];
@@ -2264,18 +2622,23 @@ static SDL_Gamepad *gyro_gamepad(SDL_Gamepad *gamepads[PORT_COUNT], int count, i
 /* (read again when the settings change) */
 static void gyro_settings_read(void)
 {
-	const char *aim;
-
 	if (gyro.read_at == config_changes())
 		return;
 	gyro.read_at = config_changes();
-	aim = config_string("input.gyro_aim");
-	gyro.zoom_only = !strcmp(aim, "zoom");
-	gyro.enabled = gyro.zoom_only || !strcmp(aim, "true");
-	gyro.invert_horizontal = config_boolean("input.gyro_invert_horizontal");
-	gyro.invert_vertical = config_boolean("input.gyro_invert_vertical");
-	gyro.sensitivity_horizontal = (float)config_real("input.gyro_sensitivity_horizontal");
-	gyro.sensitivity_vertical = (float)config_real("input.gyro_sensitivity_vertical");
+	gyro_aim_settings_parse(&gyro.settings, config_string("input.gyro_aim"),
+#ifdef HALO_PORT_GYRO_SDL
+		config_string("input.gyro_horizontal_axis"),
+#else
+		NULL,
+#endif
+		config_real("input.gyro_sensitivity_horizontal"), config_real("input.gyro_sensitivity_vertical"),
+		config_boolean("input.gyro_invert_horizontal"), config_boolean("input.gyro_invert_vertical"),
+#ifdef HALO_PORT_GYRO_SDL
+		config_real("input.gyro_deadzone")
+#else
+		GYRO_AIM_DEADZONE_DEFAULT
+#endif
+		);
 	gyro.recenter_enabled = config_boolean("input.gyro_recenter");
 }
 
@@ -2284,11 +2647,202 @@ static void gyro_settings_read(void)
 int halo_linux_gyro_zoom_only(void)
 {
 	gyro_settings_read();
-	return gyro.zoom_only;
+	return gyro.settings.zoom_only;
 }
 
+#ifdef HALO_PORT_GYRO_SDL
+/* the pads whose sensors are on, or that have none */
+#define GYRO_PADS 8
+/* a turn the game has not taken for this long is dropped: the view does not
+jump when play comes back from the menus or a pause */
+#define GYRO_STALE_MS 200
+
+enum
+{
+	_gyro_pad_free,
+	_gyro_pad_on,
+	_gyro_pad_no_sensor,
+	/* (SDL listed a gyroscope but would not turn it on: not asked again
+	until gyro aim is turned off and on, so the log says it once) */
+	_gyro_pad_failed,
+};
+
+struct gyro_pad
+{
+	SDL_JoystickID id;
+	int state;
+	struct gyro_filter filter;
+	/* the latest accelerometer reading (g), if the pad has one */
+	int has_accel;
+	float accel[3];
+	/* the previous gyroscope sample's time (nanoseconds), 0 for none */
+	Uint64 sample_ns;
+	/* the turn not yet taken, and when it last was */
+	float angle[3];
+	Uint64 taken_ms;
+};
+
+/* (SDL's events arrive on the thread that pumps them, the turn is taken
+on the game's) */
+static pthread_mutex_t gyro_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct gyro_pad gyro_pads[GYRO_PADS];
+static float gyro_deadzone;
+static int gyro_sensors_wanted;
+
+static struct gyro_pad *gyro_pad_find(SDL_JoystickID id)
+{
+	int index;
+
+	for (index = 0; index < GYRO_PADS; index++)
+		if (gyro_pads[index].state != _gyro_pad_free && gyro_pads[index].id == id)
+			return &gyro_pads[index];
+	return NULL;
+}
+
+/* a pad's place: a free one, else the one asked for the longest ago (a
+controller gone: SDL never gives an ID twice) */
+static struct gyro_pad *gyro_pad_add(SDL_JoystickID id)
+{
+	struct gyro_pad *pad = NULL;
+	int index;
+
+	for (index = 0; index < GYRO_PADS && !pad; index++)
+		if (gyro_pads[index].state == _gyro_pad_free)
+			pad = &gyro_pads[index];
+	if (!pad)
+	{
+		pad = &gyro_pads[0];
+		for (index = 1; index < GYRO_PADS; index++)
+			if (gyro_pads[index].taken_ms < pad->taken_ms)
+				pad = &gyro_pads[index];
+	}
+	memset(pad, 0, sizeof(*pad));
+	pad->id = id;
+	gyro_filter_reset(&pad->filter);
+	return pad;
+}
+
+/* gyro aim turned off or on: every pad's sensors off, as the game
+started, and every pad forgotten, so that one found with no gyroscope is
+asked again */
+static void gyro_sensors_off(void)
+{
+	SDL_JoystickID ids[GYRO_PADS];
+	int index, count = 0;
+
+	pthread_mutex_lock(&gyro_lock);
+	for (index = 0; index < GYRO_PADS; index++)
+	{
+		if (gyro_pads[index].state == _gyro_pad_on)
+			ids[count++] = gyro_pads[index].id;
+		gyro_pads[index].state = _gyro_pad_free;
+	}
+	pthread_mutex_unlock(&gyro_lock);
+	for (index = 0; index < count; index++)
+	{
+		SDL_Gamepad *gamepad = SDL_GetGamepadFromID(ids[index]);
+
+		if (gamepad)
+		{
+			SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, false);
+			SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_ACCEL, false);
+		}
+	}
+}
+
+/* the sensors follow input.gyro_aim, in the menus too (XInputGetState,
+each frame): turned off, every pad's go off at once */
+static void gyro_sensors_follow(void)
+{
+	gyro_settings_read();
+	if (gyro.settings.enabled == gyro_sensors_wanted)
+		return;
+	gyro_sensors_wanted = gyro.settings.enabled;
+	gyro_sensors_off();
+}
+
+/* a pad's sensors on, the first time its turn is asked for; FALSE for a
+pad with no gyroscope. A pad found with none is asked again each time
+(cheap: SDL keeps the answer), so a sensor SDL finds later is used; a
+controller plugged in again is a new ID to SDL, asked anew */
+static BOOL gyro_sensors_on(SDL_Gamepad *gamepad, SDL_JoystickID id)
+{
+	struct gyro_pad *pad;
+	BOOL on, listed;
+
+	pthread_mutex_lock(&gyro_lock);
+	pad = gyro_pad_find(id);
+	if (pad)
+	{
+		on = pad->state == _gyro_pad_on;
+		pthread_mutex_unlock(&gyro_lock);
+		if (on || pad->state == _gyro_pad_failed || !SDL_GamepadHasSensor(gamepad, SDL_SENSOR_GYRO))
+			return on;
+		pthread_mutex_lock(&gyro_lock);
+		/* (it has one now: asked again below) */
+		pad = gyro_pad_find(id);
+		if (pad)
+			pad->state = _gyro_pad_free;
+	}
+	pthread_mutex_unlock(&gyro_lock);
+	listed = SDL_GamepadHasSensor(gamepad, SDL_SENSOR_GYRO);
+	on = listed && SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true);
+	if (on && SDL_GamepadHasSensor(gamepad, SDL_SENSOR_ACCEL))
+		SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_ACCEL, true);
+	{
+		const char *name = SDL_GetGamepadName(gamepad);
+
+		platform_log("gyro aim: %s %s", name ? name : "(unnamed)",
+			on ? "aims with its gyroscope" : "has no gyroscope SDL can read");
+	}
+	pthread_mutex_lock(&gyro_lock);
+	pad = gyro_pad_add(id);
+	pad->state = on ? _gyro_pad_on : listed ? _gyro_pad_failed : _gyro_pad_no_sensor;
+	pad->taken_ms = SDL_GetTicks();
+	pthread_mutex_unlock(&gyro_lock);
+	return on;
+}
+
+/* a sensor's reading, from SDL's events (sdl_platform.c): data is the
+gyroscope's radians a second or the accelerometer's metres a second
+squared, on SDL's axes (gyro_aim.h's); timestamp_ns the reading's time */
+void platform_gamepad_sensor(Uint32 id, int sensor, const float *data, Uint64 timestamp_ns)
+{
+	struct gyro_pad *pad;
+
+	pthread_mutex_lock(&gyro_lock);
+	pad = gyro_pad_find((SDL_JoystickID)id);
+	if (pad && pad->state == _gyro_pad_on)
+	{
+		if (sensor == SDL_SENSOR_ACCEL)
+		{
+			pad->has_accel = TRUE;
+			pad->accel[0] = data[0] / SDL_STANDARD_GRAVITY;
+			pad->accel[1] = data[1] / SDL_STANDARD_GRAVITY;
+			pad->accel[2] = data[2] / SDL_STANDARD_GRAVITY;
+		}
+		else if (sensor == SDL_SENSOR_GYRO)
+		{
+			float dt = pad->sample_ns && timestamp_ns > pad->sample_ns ?
+				(float)(timestamp_ns - pad->sample_ns) * 1.0e-9f : 0.0f;
+
+			pad->sample_ns = timestamp_ns;
+			/* (the bias is learnt all the same) */
+			if (SDL_GetTicks() - pad->taken_ms > GYRO_STALE_MS)
+				pad->angle[0] = pad->angle[1] = pad->angle[2] = 0.0f;
+			gyro_filter_sample(&pad->filter, data, pad->has_accel ? pad->accel : NULL, dt, gyro_deadzone,
+				pad->angle);
+		}
+	}
+	pthread_mutex_unlock(&gyro_lock);
+}
+#elif defined(HALO_SWITCH_CONSOLE)
+void host_sdl_gamepad_gyro(unsigned int gamepad, float *yaw, float *pitch);
+#endif
+
 /* radians of yaw and pitch the pad on port gamepad_index turned since the
-last call, with the settings' sensitivity and invert; FALSE for nothing */
+last call, with the settings' axis, sensitivity and invert; FALSE for
+nothing */
 int halo_linux_gyro_look(short gamepad_index, float *yaw, float *pitch, int *level_view)
 {
 	SDL_Gamepad *gamepads[PORT_COUNT];
@@ -2301,7 +2855,7 @@ int halo_linux_gyro_look(short gamepad_index, float *yaw, float *pitch, int *lev
 	*pitch = 0.0f;
 	*level_view = 0;
 	gyro_settings_read();
-	if (!gyro.enabled || gamepad_index < 0 || gamepad_index >= PORT_COUNT)
+	if (!gyro.settings.enabled || gamepad_index < 0 || gamepad_index >= PORT_COUNT)
 		return FALSE;
 	count = sdl_gamepads(gamepads);
 	gamepad = gyro_gamepad(gamepads, count, gamepad_index);
@@ -2321,14 +2875,51 @@ int halo_linux_gyro_look(short gamepad_index, float *yaw, float *pitch, int *lev
 		button->discard_motion = 0;
 		return FALSE;
 	}
-	*yaw = (gyro.invert_horizontal ? -turn_yaw : turn_yaw) * gyro.sensitivity_horizontal;
-	*pitch = (gyro.invert_vertical ? -turn_pitch : turn_pitch) * gyro.sensitivity_vertical;
+	gyro_aim_turn(&gyro.settings, turn_yaw, turn_pitch, yaw, pitch);
 	return *yaw != 0.0f || *pitch != 0.0f;
 }
 #endif
 
+/* a gamepad's buttons pressed and triggers pulled since its last reading
+(platform_gamepad_presses_take): a tap let go of before the reading. From the
+OpenH1 team's fix (g0atbutt, OpenH1 0473c477) */
+struct gamepad_taps
+{
+	Uint32 buttons;
+	unsigned int triggers;
+};
+
+/* the gamepad's taps, taken: once a reading */
+static void gamepad_taps_take(SDL_Gamepad *gamepad, struct gamepad_taps *taps)
+{
+	taps->buttons = 0;
+	taps->triggers = 0;
+	if (gamepad)
+		platform_gamepad_presses_take((Uint32)SDL_GetGamepadID(gamepad), &taps->buttons, &taps->triggers);
+}
+
+/* a button held, or pressed and let go of since the last reading */
+static BOOL gamepad_button_down(SDL_Gamepad *gamepad, const struct gamepad_taps *taps, SDL_GamepadButton button)
+{
+	return SDL_GetGamepadButton(gamepad, button) || (taps && (taps->buttons & (1u << button)) != 0);
+}
+
+/* a trigger as 0 to 255; one pulled and let go of since the last reading
+fully pulled */
+static int gamepad_trigger(SDL_Gamepad *gamepad, const struct gamepad_taps *taps, SDL_GamepadAxis axis,
+	unsigned int bit)
+{
+	int value = SDL_GetGamepadAxis(gamepad, axis);
+
+	if (taps && (taps->triggers & bit) && value < PLATFORM_GAMEPAD_TRIGGER_PRESSED)
+		return 255;
+	return value * 255 / 32767;
+}
+
 static void sdl_gamepad_state(SDL_Gamepad *gamepad, XINPUT_GAMEPAD *pad)
 {
+	struct gamepad_taps tapped;
+	struct gamepad_taps const *taps = &tapped;
 	static const struct
 	{
 		SDL_GamepadButton button;
@@ -2348,18 +2939,20 @@ static void sdl_gamepad_state(SDL_Gamepad *gamepad, XINPUT_GAMEPAD *pad)
 	int left_trigger, right_trigger;
 	SHORT value;
 
+	/* (what was pressed and let go of since the last reading counts once) */
+	gamepad_taps_take(gamepad, &tapped);
 	for (index = 0; index < (int)(sizeof(digital) / sizeof(digital[0])); index++)
 	{
-		if (SDL_GetGamepadButton(gamepad, digital[index].button))
+		if (gamepad_button_down(gamepad, taps, digital[index].button))
 			pad->wButtons |= digital[index].mask;
 	}
-	merge_button(pad, XINPUT_GAMEPAD_A, SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_SOUTH));
-	merge_button(pad, XINPUT_GAMEPAD_B, SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_EAST));
-	merge_button(pad, XINPUT_GAMEPAD_X, SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_WEST));
-	merge_button(pad, XINPUT_GAMEPAD_Y, SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_NORTH));
+	merge_button(pad, XINPUT_GAMEPAD_A, gamepad_button_down(gamepad, taps, SDL_GAMEPAD_BUTTON_SOUTH));
+	merge_button(pad, XINPUT_GAMEPAD_B, gamepad_button_down(gamepad, taps, SDL_GAMEPAD_BUTTON_EAST));
+	merge_button(pad, XINPUT_GAMEPAD_X, gamepad_button_down(gamepad, taps, SDL_GAMEPAD_BUTTON_WEST));
+	merge_button(pad, XINPUT_GAMEPAD_Y, gamepad_button_down(gamepad, taps, SDL_GAMEPAD_BUTTON_NORTH));
 	/* the Duke's white and black buttons sit where later pads have shoulders */
-	merge_button(pad, XINPUT_GAMEPAD_WHITE, SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER));
-	merge_button(pad, XINPUT_GAMEPAD_BLACK, SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER));
+	merge_button(pad, XINPUT_GAMEPAD_WHITE, gamepad_button_down(gamepad, taps, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER));
+	merge_button(pad, XINPUT_GAMEPAD_BLACK, gamepad_button_down(gamepad, taps, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER));
 #if defined(SDL_PLATFORM_LINUX) && !defined(HALO_ANDROID)
 	/* an original Xbox pad's black and white are BTN_C and BTN_Z (halo_xbox_pad_buttons.h) */
 	if (xbox_pad_has_black_white_buttons(SDL_GetGamepadVendor(gamepad), SDL_GetGamepadProduct(gamepad)))
@@ -2374,8 +2967,8 @@ static void sdl_gamepad_state(SDL_Gamepad *gamepad, XINPUT_GAMEPAD *pad)
 	}
 #endif
 
-	left_trigger = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) * 255 / 32767;
-	right_trigger = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) * 255 / 32767;
+	left_trigger = gamepad_trigger(gamepad, taps, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 1);
+	right_trigger = gamepad_trigger(gamepad, taps, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 2);
 	if (left_trigger > pad->bAnalogButtons[XINPUT_GAMEPAD_LEFT_TRIGGER])
 		pad->bAnalogButtons[XINPUT_GAMEPAD_LEFT_TRIGGER] = (BYTE)left_trigger;
 	if (right_trigger > pad->bAnalogButtons[XINPUT_GAMEPAD_RIGHT_TRIGGER])
@@ -2570,6 +3163,21 @@ static int controller_port(HANDLE device)
 and touchscreen are merged into the first gamepad's; runs on the game's main
 thread (touch_input_gamepad relies on it); returns ERROR_SUCCESS or
 ERROR_DEVICE_NOT_CONNECTED for an unknown port */
+/* the server monitor (debug.network_test "monitor:<name>",
+port/linux/game/net_monitor.c) plays nothing: no gamepad, keyboard or mouse
+of this machine reaches the game */
+static int input_blocked(void)
+{
+	static int checked, blocked;
+
+	if (!checked)
+	{
+		checked = 1;
+		blocked = !strncmp(config_string("debug.network_test"), "monitor:", 8);
+	}
+	return blocked;
+}
+
 DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 {
 	int port = controller_port(device);
@@ -2580,10 +3188,21 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 	memset(state, 0, sizeof(*state));
 	if (port < 0)
 		return ERROR_DEVICE_NOT_CONNECTED;
+	/* (its controller there, its buttons never pressed) */
+	if (input_blocked())
+	{
+		platform_pump_events();
+		return ERROR_SUCCESS;
+	}
 #if !defined(HALO_ANDROID) && !defined(HALO_CONSOLE_NO_TEST_GAMEPADS)
 	test_virtual_pads_update();
 #endif
 	platform_pump_events();
+#ifdef HALO_PORT_GYRO_SDL
+	/* (gyro aim's sensors off as soon as it is turned off) */
+	if (port == 0)
+		gyro_sensors_follow();
+#endif
 	count = sdl_gamepads(gamepads);
 	platform_input_read(&input, port == 0);
 	if (port == 0)
@@ -2591,20 +3210,34 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 		mouse_poll(&input);
 		wheel_update();
 		keyboard_actions_held = 0;
+		forge_keys_held = 0;
+		menu_letters_held = 0;
 		keys_held_over_switch(&input);
 		test_input_menu_keys(&input);
 		test_input_debug_camera(&input);
+		test_input_aim();
 		debug_camera_poll(&input);
 		chat_escape_update(&input);
 		if (!console_is_active() && !chat_typing)
 		{
 #ifdef HALO_GUIDE
 			if (guide_capture)
+			{
 				guide_keyboard(&input, &state->Gamepad);
+				/* (the keyboard's Enter and Escape kept apart from the pads'
+				A and B, which CONFIRM BUTTON may swap) */
+				guide_key_a = state->Gamepad.bAnalogButtons[XINPUT_GAMEPAD_A];
+				guide_key_b = state->Gamepad.bAnalogButtons[XINPUT_GAMEPAD_B];
+				state->Gamepad.bAnalogButtons[XINPUT_GAMEPAD_A] = 0;
+				state->Gamepad.bAnalogButtons[XINPUT_GAMEPAD_B] = 0;
+			}
 			else
 #endif
 			if (input.menus)
+			{
 				keyboard_gamepad(&input, &state->Gamepad);
+				menu_letters_held = menu_letters(&input);
+			}
 			else
 				keyboard_controls(&input, &state->Gamepad);
 		}
@@ -2623,9 +3256,30 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 					sdl_gamepad_state(gamepad, &state->Gamepad);
 			}
 		}
+#ifdef HALO_GUIDE
+		/* (CONFIRM BUTTON: RIGHT, the Guide's alone: the pads' right face
+		button is its A, the bottom one its B; then the keyboard's back in) */
+		if (guide_capture)
+		{
+			BYTE *buttons = state->Gamepad.bAnalogButtons;
+
+			if (guide_confirm_swap)
+			{
+				BYTE a = buttons[XINPUT_GAMEPAD_A];
+
+				buttons[XINPUT_GAMEPAD_A] = buttons[XINPUT_GAMEPAD_B];
+				buttons[XINPUT_GAMEPAD_B] = a;
+			}
+			if (guide_key_a > buttons[XINPUT_GAMEPAD_A])
+				buttons[XINPUT_GAMEPAD_A] = guide_key_a;
+			if (guide_key_b > buttons[XINPUT_GAMEPAD_B])
+				buttons[XINPUT_GAMEPAD_B] = guide_key_b;
+			guide_key_a = guide_key_b = 0;
+		}
+#endif
 		test_input_gamepad(&state->Gamepad);
 		touch_input_gamepad(&state->Gamepad);
-#ifdef HALO_ANDROID
+#if defined(HALO_ANDROID) || defined(HALO_ANDROID32)
 		touch_input_controls(&state->Gamepad, input.menus);
 #endif
 #ifdef HALO_GUIDE
@@ -2668,7 +3322,7 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 	gyro_settings_read();
 	{
 		SDL_Gamepad *gamepad = gyro_gamepad(gamepads, count, port);
-		BOOL active = gyro.enabled && gyro.recenter_enabled && gamepad &&
+		BOOL active = gyro.settings.enabled && gyro.recenter_enabled && gamepad &&
 			!input.menus && !console_is_active() && !chat_typing;
 		BOOL down = gamepad && SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
 #ifdef HALO_GUIDE
@@ -2693,8 +3347,31 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 	return ERROR_SUCCESS;
 }
 
+/* the Guide's buzz (platform_guide_buzz): until when, and how strong */
+#define GUIDE_BUZZ_TIME 120
+#define GUIDE_BUZZ_LOW 0x3000
+#define GUIDE_BUZZ_HIGH 0x5000
+static Uint64 guide_buzz_until;
+
+/* the first player's pads (port 0's, and those sharing its player) buzz
+for GUIDE_BUZZ_TIME: the Guide's refused press. The game's own rumble,
+refreshed every frame, keeps it up meanwhile (XInputSetState) */
+void platform_guide_buzz(void)
+{
+	SDL_Gamepad *gamepads[PORT_COUNT];
+	int count = sdl_gamepads(gamepads), port;
+
+	guide_buzz_until = SDL_GetTicks() + GUIDE_BUZZ_TIME;
+	for (port = 0; port < PORT_COUNT; port++)
+	{
+		if ((port == 0 || port_gamepad_shared[port]) && port_gamepad(gamepads, count, port))
+			SDL_RumbleGamepad(port_gamepad(gamepads, count, port), GUIDE_BUZZ_LOW, GUIDE_BUZZ_HIGH, GUIDE_BUZZ_TIME);
+	}
+}
+
 DWORD WINAPI XInputSetState(HANDLE device, PXINPUT_FEEDBACK feedback)
 {
+	WORD low, high;
 	int port = controller_port(device);
 	SDL_Gamepad *gamepads[PORT_COUNT];
 	int count;
@@ -2704,18 +3381,25 @@ DWORD WINAPI XInputSetState(HANDLE device, PXINPUT_FEEDBACK feedback)
 	feedback->Header.dwStatus = ERROR_SUCCESS;
 	if (port < 0)
 		return ERROR_DEVICE_NOT_CONNECTED;
-#ifdef HALO_ANDROID
+#if defined(HALO_ANDROID) || defined(HALO_ANDROID32)
 	/* the phone vibrates for the touch controls' player */
 	if (port == 0)
 		touch_input_rumble(feedback->Rumble.wLeftMotorSpeed, feedback->Rumble.wRightMotorSpeed);
 #endif
 	count = sdl_gamepads(gamepads);
+	low = feedback->Rumble.wLeftMotorSpeed;
+	high = feedback->Rumble.wRightMotorSpeed;
+	/* (the Guide's buzz, while it lasts, not stopped by the game's) */
+	if (port == 0 && SDL_GetTicks() < guide_buzz_until)
+	{
+		low = low > GUIDE_BUZZ_LOW ? low : GUIDE_BUZZ_LOW;
+		high = high > GUIDE_BUZZ_HIGH ? high : GUIDE_BUZZ_HIGH;
+	}
 	if (port_gamepad(gamepads, count, port))
 	{
 		/* the game refreshes the motors every frame; rumble a little longer
 		than that so they do not stutter */
-		SDL_RumbleGamepad(port_gamepad(gamepads, count, port), feedback->Rumble.wLeftMotorSpeed,
-			feedback->Rumble.wRightMotorSpeed, 100);
+		SDL_RumbleGamepad(port_gamepad(gamepads, count, port), low, high, 100);
 	}
 	if (port == 0)
 	{
@@ -2726,8 +3410,7 @@ DWORD WINAPI XInputSetState(HANDLE device, PXINPUT_FEEDBACK feedback)
 		{
 			if (port_gamepad_shared[other] && port_gamepad(gamepads, count, other))
 			{
-				SDL_RumbleGamepad(port_gamepad(gamepads, count, other), feedback->Rumble.wLeftMotorSpeed,
-					feedback->Rumble.wRightMotorSpeed, 100);
+				SDL_RumbleGamepad(port_gamepad(gamepads, count, other), low, high, 100);
 			}
 		}
 	}

@@ -26,8 +26,8 @@ ADR_DIR = ROOT / "docs" / "adr"
 PUBLIC_DOCS = [README, AGENTS, GLOSSARY, UPSTREAM, *sorted((ROOT / "docs").rglob("*.md"))]
 
 # The revisions reviewed for this port (issue #1, "Verified technical baseline").
-UPSTREAM_COMMIT = "366f43cbe060fcc554c00d834075d5d8f7f8e534"
-ENGINE_COMMIT = "2e5eac00e3d6655e094fbbcd13253ac2b10ee773"
+UPSTREAM_COMMIT = "f9c03cd25bbb89dab986fc36e633177b933b03b9"
+ENGINE_COMMIT = "ca96c4478f9a0cfdd8629bb8045a640d60b7728f"
 OUNCEBREW_COMMITS = {
     "ounce-devkit": "5e957599bd498643d82e5470aec80da67a12685d",
     "libounce": "03af07a739a9a3b48704500cffcd6155692cc194",

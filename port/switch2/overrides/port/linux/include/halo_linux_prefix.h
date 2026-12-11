@@ -63,6 +63,13 @@ Link's: console_gles2_layer) */
 #define HALO_GL_ES 1
 #endif
 
+/* (no mods folder on the dedicated server, which shares the Linux builds'
+flags: port_mods.c reads archives through SDL's IO, which the server does
+not link; windows_build.py leaves HALO_MODS out of its server) */
+#if defined(HALO_SERVER) && defined(HALO_MODS)
+#undef HALO_MODS
+#endif
+
 /* ---------- XDK architecture selection (MSVC predefines these) */
 
 #define _X86_ 1
@@ -84,7 +91,7 @@ with -fshort-wchar and must be fixed before the host headers define theirs.
 The 64-bit builds also need the declarations themselves: they reject an
 implicitly declared function (its int result would truncate a pointer). */
 
-#if defined(__APPLE__) || defined(HALO_64BIT)
+#if defined(__APPLE__) || defined(HALO_64BIT) || defined(HALO_ANDROID32)
 #ifndef __APPLE__
 /* glibc: no extern-inline helpers (__NO_INLINE__ below; its headers are
 read here first), and the ctype functions as functions, not macros, which
@@ -157,6 +164,9 @@ float roundf(float);
 #undef random
 #if defined(__SWITCH2__) && defined(HALO_LINUX_PLATFORM_LAYER)
 size_t strnlen(const char *, size_t);
+#endif
+#if defined(HALO_LINUX_PLATFORM_LAYER) && defined(HALO_ANDROID32)
+extern size_t strnlen(const char *, size_t);
 #endif
 #endif
 #endif

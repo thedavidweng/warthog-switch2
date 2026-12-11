@@ -566,6 +566,12 @@ SDL_DisplayMode **SDL_GetFullscreenDisplayModes(SDL_DisplayID id, int *count)
 	if (count) *count = 1;
 	return modes;
 }
+bool SDL_GetDisplayBounds(SDL_DisplayID id, SDL_Rect *rect)
+{
+	const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(id);
+	*rect = (SDL_Rect){ 0, 0, mode->w, mode->h };
+	return true;
+}
 bool SDL_GetDisplayUsableBounds(SDL_DisplayID id, SDL_Rect *rect)
 {
 	const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(id);
@@ -613,19 +619,22 @@ void SDL_CloseGamepad(SDL_Gamepad *pad)
 	if ((uintptr_t)pad != SWITCH2_GAMESHARE_GAMEPAD_ID)
 		host_sdl_close_gamepad((unsigned int)(uintptr_t)pad);
 }
-SDL_Keycode SDL_GetKeyFromScancode(SDL_Scancode s, SDL_Keymod m, bool key_event)
+/* (SDL_GetKeyFromScancode is the Switch guest's, port/switch/guest/guest_sdl_switch.c;
+its inverse, for the game's test keystrokes: the letters, digits and the keys it names) */
+SDL_Scancode SDL_GetScancodeFromKey(SDL_Keycode key, SDL_Keymod *modstate)
 {
-	(void)m; (void)key_event;
-	if (s >= SDL_SCANCODE_A && s <= SDL_SCANCODE_Z) return SDLK_A + (s - SDL_SCANCODE_A);
-	if (s >= SDL_SCANCODE_1 && s <= SDL_SCANCODE_9) return SDLK_1 + (s - SDL_SCANCODE_1);
-	if (s == SDL_SCANCODE_0) return SDLK_0;
-	switch (s) {
-	case SDL_SCANCODE_RETURN: return SDLK_RETURN;
-	case SDL_SCANCODE_ESCAPE: return SDLK_ESCAPE;
-	case SDL_SCANCODE_SPACE: return SDLK_SPACE;
-	case SDL_SCANCODE_TAB: return SDLK_TAB;
-	case SDL_SCANCODE_BACKSPACE: return SDLK_BACKSPACE;
-	default: return SDL_SCANCODE_TO_KEYCODE(s);
+	if (modstate) *modstate = SDL_KMOD_NONE;
+	if (key >= SDLK_A && key <= SDLK_Z) return SDL_SCANCODE_A + (key - SDLK_A);
+	if (key >= SDLK_1 && key <= SDLK_9) return SDL_SCANCODE_1 + (key - SDLK_1);
+	switch (key) {
+	case SDLK_0: return SDL_SCANCODE_0;
+	case SDLK_RETURN: return SDL_SCANCODE_RETURN;
+	case SDLK_ESCAPE: return SDL_SCANCODE_ESCAPE;
+	case SDLK_SPACE: return SDL_SCANCODE_SPACE;
+	case SDLK_TAB: return SDL_SCANCODE_TAB;
+	case SDLK_BACKSPACE: return SDL_SCANCODE_BACKSPACE;
+	case SDLK_GRAVE: return SDL_SCANCODE_GRAVE;
+	default: return (key & SDLK_SCANCODE_MASK) ? (SDL_Scancode)(key & ~SDLK_SCANCODE_MASK) : SDL_SCANCODE_UNKNOWN;
 	}
 }
 SDL_JoystickID SDL_AttachVirtualJoystick(const SDL_VirtualJoystickDesc *d) { (void)d; return 0; }

@@ -51,11 +51,6 @@ platform-specific change can be proposed upstream with the Switch 2 port.
 Uses the native variadic argument type for Switch 2 status lines. This ABI
 fix can be proposed upstream with the Switch 2 port.
 
-## port/linux/game/network_distributed.c
-
-Avoids calling the chat notice when chat is disabled. This can be proposed
-upstream for console builds.
-
 ## port/linux/game/msvc_comdat.c
 
 Emits weak definitions of header inline functions for Switch 2's GCC build.
@@ -99,7 +94,7 @@ sprites inside inline menu and pause dialog text when `platform_prompt_scheme()`
 is `PROMPT_SCHEME_NINTENDO`. This can be proposed upstream for console prompt
 parity.
 
-## server/src/server_commands.c
+## port/linux/host/server_commands.c
 
 Uses a 32-bit unsigned literal (`0U`) in `command_banlist` after the LP64
 source rewrite converts `%lu` to `%u`. This can be proposed upstream for the
