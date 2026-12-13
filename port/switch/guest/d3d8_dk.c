@@ -263,6 +263,25 @@ void halo_screen_ui_offset(unsigned char centered)
 	ui_offset = centered ? (halo_screen_width() - 640) / 2 : 0;
 }
 
+/* A split-screen menu gets only its viewport's share of the widescreen
+margin. Zero (or no narrower viewport) means the full display. */
+long halo_screen_ui_view_offset(long view_width)
+{
+	long width = halo_screen_width();
+	long margin = width - 640;
+
+	if (margin <= 0)
+		return 0;
+	if (view_width > 0 && view_width < width)
+		margin = margin * view_width / width;
+	return margin / 2;
+}
+
+void halo_screen_ui_offset_view(long view_width)
+{
+	ui_offset = halo_screen_ui_view_offset(view_width);
+}
+
 /* display.shadow_resolution, display.per_pixel_lighting and
 display.anti_aliasing are the OpenGL renderer's (d3d8_gl.c): here the shadow
 maps stay the Xbox's 128x128, every draw is lit as its vertex shader lights
