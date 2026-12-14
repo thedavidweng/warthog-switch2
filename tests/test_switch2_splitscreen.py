@@ -1,5 +1,6 @@
 """Host checks for Switch 2 local split-screen geometry and routing."""
 
+import re
 import subprocess
 import tempfile
 import unittest
@@ -29,6 +30,44 @@ class SplitScreenTest(unittest.TestCase):
                 check=True,
             )
             subprocess.run([str(executable)], check=True)
+
+    def test_guest_centers_the_menu_in_its_own_view(self):
+        # The nightly game can call newer entry points than the pinned game.
+        # Link the shared guest's UI functions without the console SDK.
+        renderer = (ROOT / "port/switch/guest/d3d8_dk.c").read_text()
+        api = re.findall(r"^(?:void|long) halo_screen_ui_\w+\([^)]*\)\n\{.*?^\}", renderer, re.M | re.S)
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "check"
+            program = """
+#include <assert.h>
+static long width, ui_offset;
+void halo_screen_ui_offset(unsigned char centered);
+long halo_screen_ui_view_offset(long view_width);
+void halo_screen_ui_offset_view(long view_width);
+long halo_screen_width(void) { return width; }
+""" + "\n".join(api) + """
+int main(void) {
+    width = 640;
+    halo_screen_ui_offset_view(320);
+    assert(ui_offset == 0);
+    width = 854;
+    halo_screen_ui_offset(1);
+    assert(ui_offset == 107);
+    assert(halo_screen_ui_view_offset(427) == 53 && ui_offset == 107);
+    halo_screen_ui_offset_view(427);
+    assert(ui_offset == 53);
+    assert(halo_screen_ui_view_offset(0) == 107);
+    assert(halo_screen_ui_view_offset(-1) == 107);
+    assert(halo_screen_ui_view_offset(854) == 107);
+    assert(halo_screen_ui_view_offset(900) == 107);
+    halo_screen_ui_offset(0);
+    assert(ui_offset == 0);
+    return 0;
+}
+"""
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", "-x", "c", "-", "-o", str(exe)],
+                           input=program, text=True, check=True)
+            subprocess.run([str(exe)], check=True)
 
     def test_layouts_are_disjoint_and_confined(self):
         self.compile_and_run(r"""

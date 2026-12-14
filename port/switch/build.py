@@ -157,6 +157,21 @@ def configure_inputs(port: ConsolePort) -> List[Path]:
 
 # ---------- the downloads: musl and SDL3 (the Android build's, pinned the same), and UAM
 
+def _download_musl(archive: Path) -> None:
+    """Try a distribution mirror on transport failure, never on a bad digest."""
+    curl = ["curl", "-sSfL", "--connect-timeout", "15", "--max-time", "60", "-o", str(archive)]
+    url = MUSL_URL
+    try:
+        subprocess.run([*curl, url], check=True)
+    except subprocess.CalledProcessError:
+        url = f"https://sources.buildroot.net/musl/{archive.name}"
+        print(f"Retrying musl from {url}", file=sys.stderr)
+        subprocess.run([*curl, url], check=True)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if digest != MUSL_SHA256:
+        raise SystemExit(f"{url}: SHA-256 {digest}, not the pinned {MUSL_SHA256}")
+
+
 def fetch_third_party(third_party: Path) -> None:
     """Download musl and SDL3 into the build's third_party (configure time, once)."""
     musl_dir = third_party / f"musl-{MUSL_VERSION}"
@@ -165,13 +180,11 @@ def fetch_third_party(third_party: Path) -> None:
     if not musl_dir.is_dir():
         print(f"Downloading {MUSL_URL}")
         archive = third_party / f"musl-{MUSL_VERSION}.tar.gz"
-        subprocess.run(["curl", "-sSfL", "-o", str(archive), MUSL_URL], check=True)
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-        if digest != MUSL_SHA256:
-            archive.unlink()
-            raise SystemExit(f"{MUSL_URL}: SHA-256 {digest}, not the pinned {MUSL_SHA256}")
-        subprocess.run(["tar", "xzf", archive.name], cwd=third_party, check=True)
-        archive.unlink()
+        try:
+            _download_musl(archive)
+            subprocess.run(["tar", "xzf", archive.name], cwd=third_party, check=True)
+        finally:
+            archive.unlink(missing_ok=True)
     if not sdl_dir.is_dir():
         print(f"Cloning SDL3 {SDL_TAG}")
         subprocess.run(["git", "clone", "-q", "--depth", "1", "--branch", SDL_TAG, SDL_URL, str(sdl_dir)], check=True)
@@ -393,8 +406,7 @@ def generate(n: Writer, sln: Any, port: ConsolePort) -> None:
     try:
         fetch_third_party(THIRD_PARTY)
     except (subprocess.CalledProcessError, OSError) as error:
-        print(f"Switch build disabled: cannot fetch musl/SDL3 ({error})", file=sys.stderr)
-        return
+        raise SystemExit(f"Switch build: cannot fetch musl/SDL3 ({error})") from error
 
     config: Dict[str, Any] = port.load_port_config()
 
