@@ -153,31 +153,7 @@ float fabsf(float);
 float ceilf(float);
 float floorf(float);
 float roundf(float);
-float cosf(float);
-float sinf(float);
-float tanf(float);
-float acosf(float);
-float asinf(float);
-float atanf(float);
-float atan2f(float, float);
-float expf(float);
-float exp2f(float);
-float logf(float);
-float log2f(float);
-float log10f(float);
-float powf(float, float);
-float fmodf(float, float);
-float hypotf(float, float);
-float cbrtf(float);
-float remainderf(float, float);
-float copysignf(float, float);
-float fminf(float, float);
-float fmaxf(float, float);
-float sinhf(float);
-float coshf(float);
-float tanhf(float);
-long lrintf(float);
-long lroundf(float);
+#include "switch2_c99_math.h"
 #endif
 #include <stdio.h>
 #include <stdlib.h>
