@@ -4321,7 +4321,7 @@ void platform_release_window(void)
 
 void platform_exit_window_closed(void)
 {
-#if !defined(_WIN32) && !defined(HALO_ANDROID)
+#if !defined(_WIN32) && !defined(HALO_ANDROID) && !defined(__SWITCH2__)
 	/* (a quit under way: the watchdog leaves it to finish) */
 	quit_watchdog_stand_down();
 #endif
