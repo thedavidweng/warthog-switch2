@@ -446,3 +446,54 @@ void network_player_asks_end(void)
 {
 }
 #endif
+
+struct delta_appearance_look;
+
+const char *delta_appearance_field(int title, int index)
+{
+	(void)title;
+	(void)index;
+	return 0;
+}
+
+int delta_appearance_add(struct delta_appearance_look *look, const char *field, const char *value)
+{
+	(void)look;
+	(void)field;
+	(void)value;
+	return 0;
+}
+
+const char *delta_appearance_value(const struct delta_appearance_look *look, const char *field)
+{
+	(void)look;
+	(void)field;
+	return 0;
+}
+
+int delta_appearance_save_fields(char *fields, int size, const struct delta_appearance_look *look, long base_serial)
+{
+	(void)look;
+	(void)base_serial;
+	if (fields && size > 0)
+		fields[0] = '\0';
+	return 0;
+}
+
+int delta_appearance_answer(const char *text, int length, struct delta_appearance_look *looks, int most)
+{
+	(void)text;
+	(void)length;
+	(void)looks;
+	(void)most;
+	return 0;
+}
+
+int delta_appearance_decide(long synced, int edited, int local, const struct delta_appearance_look *site)
+{
+	(void)synced;
+	(void)edited;
+	(void)local;
+	(void)site;
+	return 0;
+}

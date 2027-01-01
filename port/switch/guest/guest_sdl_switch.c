@@ -386,6 +386,12 @@ bool SDL_IsJoystickVirtual(SDL_JoystickID instance_id)
 	(void)instance_id;
 	return false;
 }
+
+const char *SDL_GetGamepadName(SDL_Gamepad *gamepad)
+{
+	(void)gamepad;
+	return NULL;
+}
 #endif
 
 bool SDL_GetWindowMouseGrab(SDL_Window *window)
