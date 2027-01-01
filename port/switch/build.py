@@ -50,6 +50,16 @@ from tools.android_build import (ANDROID_API, EXPAT_SOURCES, GUEST_ABI_FLAGS, GU
                                  MUSL_EXCLUDE, MUSL_FILES, MUSL_SHA256, MUSL_THREAD_PREFIXES, MUSL_URL, MUSL_VERSION,
                                  SDL_COMMIT, SDL_TAG, SDL_URL, VARIADIC_PROTOTYPE_FILES, ZLIB_DEFINES, ZLIB_SOURCES,
                                  _find_ndk, ndk_toolchain)
+# (musl's copies elsewhere, each held to the same SHA-256, for when its own
+# site is down: the game's since ChupathingyCE/chupathingyce#2875; the same
+# two before it)
+try:
+    from tools.android_build import MUSL_MIRRORS
+except ImportError:
+    MUSL_MIRRORS = (
+        f"https://deb.debian.org/debian/pool/main/m/musl/musl_{MUSL_VERSION}.orig.tar.gz",
+        f"https://sources.buildroot.net/musl/musl-{MUSL_VERSION}.tar.gz",
+    )
 from tools.console_build import ConsolePort, console_defines
 from tools.embed_assets import FONT_LIST, PROMPT_ICONS, UI_FONT_FILES, hud_asset_inputs, hud_configure_inputs
 # (the game's prompt fonts for a few devices, the Steam pads' and the Wii U's,
@@ -157,34 +167,33 @@ def configure_inputs(port: ConsolePort) -> List[Path]:
 
 # ---------- the downloads: musl and SDL3 (the Android build's, pinned the same), and UAM
 
-def _download_musl(archive: Path) -> None:
-    """Try a distribution mirror on transport failure, never on a bad digest."""
-    curl = ["curl", "-sSfL", "--connect-timeout", "15", "--max-time", "60", "-o", str(archive)]
-    url = MUSL_URL
-    try:
-        subprocess.run([*curl, url], check=True)
-    except subprocess.CalledProcessError:
-        url = f"https://sources.buildroot.net/musl/{archive.name}"
-        print(f"Retrying musl from {url}", file=sys.stderr)
-        subprocess.run([*curl, url], check=True)
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    if digest != MUSL_SHA256:
-        raise SystemExit(f"{url}: SHA-256 {digest}, not the pinned {MUSL_SHA256}")
-
-
 def fetch_third_party(third_party: Path) -> None:
     """Download musl and SDL3 into the build's third_party (configure time, once)."""
     musl_dir = third_party / f"musl-{MUSL_VERSION}"
     sdl_dir = third_party / "SDL3"
     third_party.mkdir(parents=True, exist_ok=True)
     if not musl_dir.is_dir():
-        print(f"Downloading {MUSL_URL}")
         archive = third_party / f"musl-{MUSL_VERSION}.tar.gz"
-        try:
-            _download_musl(archive)
-            subprocess.run(["tar", "xzf", archive.name], cwd=third_party, check=True)
-        finally:
-            archive.unlink(missing_ok=True)
+        # (musl's own site first, then its copies: the first one reached is
+        # used, and it must be the pinned file)
+        urls = (MUSL_URL,) + tuple(MUSL_MIRRORS)
+        for url in urls:
+            print(f"Downloading {url}")
+            try:
+                subprocess.run(["curl", "-sSfL", "--connect-timeout", "30", "--max-time", "300", "-o", str(archive),
+                                url], check=True)
+            except subprocess.CalledProcessError:
+                if url == urls[-1]:
+                    raise
+                print(f"{url} could not be reached: trying the next copy", file=sys.stderr)
+                continue
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            if digest != MUSL_SHA256:
+                archive.unlink()
+                raise SystemExit(f"{url}: SHA-256 {digest}, not the pinned {MUSL_SHA256}")
+            break
+        subprocess.run(["tar", "xzf", archive.name], cwd=third_party, check=True)
+        archive.unlink()
     if not sdl_dir.is_dir():
         print(f"Cloning SDL3 {SDL_TAG}")
         subprocess.run(["git", "clone", "-q", "--depth", "1", "--branch", SDL_TAG, SDL_URL, str(sdl_dir)], check=True)
@@ -922,6 +931,10 @@ def generate(n: Writer, sln: Any, port: ConsolePort) -> None:
         LINUX_DIR / "src" / "posix_files.c",
         TOML_DIR / "tomlc17.c",
     ]
+    # the self-updater's check of a release's signed list of its files
+    # (host_update_list.c): Ed25519, the game's Monocypher
+    monocypher_sources = [MONOCYPHER_DIR / name for name in ("monocypher.c", "monocypher-ed25519.c")]
+    host_sources += monocypher_sources
     # the port's zlib (inflate only, its names z_), for the high-res HUD's
     # PNGs, which the host decodes as a map loads (host_dk_hud.c)
     zlib_sources = [ZLIB_DIR / name for name in ZLIB_SOURCES]
@@ -966,6 +979,8 @@ def generate(n: Writer, sln: Any, port: ConsolePort) -> None:
             cflags = f'{host_cflags} -DHOST_DK_UAM_COMMIT=\\"{UAM_COMMIT[:12]}\\"'
         if source in zlib_sources:
             cflags = " ".join([host_cflags, f"-I{ZLIB_DIR}", *ZLIB_DEFINES])
+        if source in monocypher_sources or source.name == "host_update_list.c":
+            cflags = f"{host_cflags} -I{MONOCYPHER_DIR}"
         if source in upnp_sources:
             cflags = upnp_cflags + (" -w" if source.name != "posix_upnp.c" else "")
         if source.name == "host_dk_hud.c":
@@ -1070,7 +1085,7 @@ def generate(n: Writer, sln: Any, port: ConsolePort) -> None:
         command=f"$switch_host_cc -c {host_arch} -I{_quote(game)} -o $out $in",
         description="SWITCH HOST AS $out",
     )
-    ui_assets = [game / "port" / "assets" / "fonts" / "CyborgInterfaceGothic-Regular.ttf",
+    ui_assets = [game / "port" / "assets" / "fonts" / "ChupathingyTitles-Regular.ttf",
                  game / "port" / "assets" / "fonts" / "Overpass-750.ttf", PORT_DIR / "art" / "menu_panel.svg"]
     for source in sorted((PORT_DIR / "host").glob("*.S")):
         obj = host_obj_dir / (source.name + ".o")
