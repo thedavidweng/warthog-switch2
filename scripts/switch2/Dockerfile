@@ -99,8 +99,10 @@ RUN set -eux; \
     ninja -C /tmp/uam2/build-host install; \
     test -x /usr/local/bin/uam2
 
+# Pin libc to 0.2.189 for -Zbuild-std: libc 0.2.191 fails to compile for the horizon/newlib target.
 RUN set -eux; \
     sed -i 's|-exec cp {} "\$sysroot/lib/rustlib/\$tgt/lib/" +|-exec cp -t "$sysroot/lib/rustlib/$tgt/lib/" {} +|' /tmp/uam2/cross/rust/build-std-sysroot.sh; \
+    sed -i 's|^codegen-units = 1$|codegen-units = 1\n\n[dependencies]\nlibc = { version = "=0.2.189", default-features = false }|' /tmp/uam2/cross/rust/build-std-sysroot.sh; \
     sed -i 's|#include "main/consts_exts.h"|#include <climits>\n#include "main/consts_exts.h"|' /tmp/uam2/subprojects/mesa/src/compiler/glsl/glsl_lexer.ll; \
     (cd /tmp/uam2 && DEVKITPRO=/opt/devkitpro ./cross/rust/build-std-sysroot.sh); \
     LIBCLANG_PATH=/usr/lib/llvm-22/lib meson setup /tmp/uam2/build-switch2 /tmp/uam2 \

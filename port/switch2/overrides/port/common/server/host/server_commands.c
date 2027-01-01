@@ -38,7 +38,6 @@ change.
 #ifdef HALO_GAME_BROWSER
 
 #include "cseries.h"
-#include "cseries/cseries_windows.h"
 #include "cseries/errors.h"
 #include "game/game.h"
 #include "game/game_engine.h"
@@ -55,36 +54,66 @@ change.
 #ifdef HALO_MAP_LIST
 #include "halo_map_packs.h"
 #endif
-#include "command_line.h"
-#include "dedicated.h"
-#include "server_matchmaking.h"
+#include "../../../linux/host/command_line.h"
+#include "../../../linux/host/dedicated.h"
+#include "../../../linux/host/server_matchmaking.h"
 #include "delta.h"
 #ifdef HALO_SERVER
 /* (the server program's control unit, built with the host's ABI: plain
 types only) */
-#include "server_control.h"
+#include "../../../linux/host/server_control.h"
 #endif
-#include "server_admin.h"
-#include "server_conduct.h"
-#include "server_config.h"
-#include "server_moderation.h"
-#include "../src/server_names.h"
-#include "../game/content_map_header.h"
-#include "../game/game_assets.h"
+#include "../../../linux/host/server_admin.h"
+#include "../../../linux/host/server_conduct.h"
+#include "../../../linux/host/server_votes.h"
+#include "lua_sapp.h"
+#include "../../../linux/host/server_config.h"
+#include "../../../linux/host/server_moderation.h"
+#include "../../../linux/src/server_names.h"
+#include "../../../linux/game/content_map_header.h"
+#include "../../../linux/game/game_assets.h"
 #include "host_evidence.h"
 /* (the Steam link and Workshop downloads: plain types) */
-#include "../src/steam_client_bridge.h"
+#include "../../../linux/src/steam_client_bridge.h"
 #ifdef HALO_SERVER
-#include "server_bans.h"
-#include "server_reports.h"
+#include "../../../linux/host/server_bans.h"
+#include "../../../linux/host/server_reports.h"
+#include "../../../linux/host/server_delta_only.h"
+#include "../../../linux/host/server_ban_file.h"
+#include "../../../linux/host/server_shared_bans.h"
+#include "../../../linux/host/server_identity.h"
+#include "../../../linux/host/server_combat.h"
+#endif
+#include "cache_files.h"
+#include "shadowrun_layouts.h" /* port: port/common/modes/shadowrun/game/shadowrun_layouts.c */
+#include "shadowrun_mode.h"
+#ifdef HALO_HALO2
+#include "halo2_mode.h" /* port: port/linux/game/halo2_mode.c */
+#include "../../../linux/src/halo2_files.h"
 #endif
 
+#include "../../../linux/game/content_sha256.h"
+#include "../../../linux/src/port_config.h"
+#include "../../../linux/src/posix.h"
+#include "chat.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
+#include "halo_port_features.h"
+#if HALO_MPBOTS
+#include "mpbots.h"
+#endif
+
 void platform_log(const char *format, ...);
+/* (cseries_windows.c's: the game's clock, in milliseconds) */
+unsigned long system_milliseconds(void);
+/* (the platform layer's, platform.h: a folder's files by Xbox path) */
+void *platform_find_open(const char *xbox_pattern);
+int platform_find_next(void *find, char *name, unsigned long size);
+void platform_find_close(void *find);
 
 #ifndef HALO_SERVER
 /* (the game's own dedicated mode, HALO_DEDICATED in the game: no roles,
@@ -113,6 +142,7 @@ char const *chat_host_welcome(void);
 void delta_peer_game_chat_mute(int machine_index, int mute, int minutes);
 int delta_peer_game_chat_muted(int machine_index);
 int delta_peer_game_chat_capable(int machine_index, int kind);
+int chat_host_notice(int machine_index, char const *text);
 #endif
 
 
@@ -134,6 +164,9 @@ enum
 	blocked name has to read the warning before they are kicked */
 	NAMES_CHECK_MILLISECONDS = 500,
 	NAMES_KICK_DELAY_MILLISECONDS = 3000,
+	/* reserved_names.txt's names, at most, and the file */
+	RESERVED_NAMES_KEPT = 64,
+	RESERVED_NAMES_FILE_SIZE = 4096,
 };
 
 /* (network_server_manager_internal.h's) */
@@ -143,6 +176,9 @@ struct network_game *network_game_server_get_game(struct network_game_server *se
 long distributed_player_ping(short player_index);
 void network_distributed_ban_until(long machine_index, unsigned long address, char const *names, char const *reason,
 	unsigned long until);
+void network_distributed_ban_games(long machine_index, unsigned long address, char const *names, char const *reason,
+	long games);
+long network_distributed_ban_entry_games(long index);
 boolean network_distributed_ban_entry(long index, char *when, long when_size, char *hardware_id, long hardware_id_size,
 	char *players, long players_size, char *reason, long reason_size, unsigned long *until);
 boolean network_distributed_unban(long index);
@@ -173,6 +209,26 @@ int server_platform_reach(char *text, int size, int json);
 char const *cache_files_map_directory(void);
 boolean cache_files_map_host_refused(char const *map_name, char *message, long size);
 
+/* ---------- constants */
+
+/* the tasks help lists the commands by, in its order (help_groups[]);
+HELP_GROUP_HELP's are in no list (help itself, and the control API's own
+commands, which help <command> still explains) */
+enum
+{
+	HELP_GROUP_HELP,
+	HELP_GROUP_PLAYERS,
+	HELP_GROUP_MODERATION,
+	HELP_GROUP_MESSAGES,
+	HELP_GROUP_MAPS,
+	HELP_GROUP_PLAYLISTS,
+	HELP_GROUP_GAMETYPES,
+	HELP_GROUP_WORKSHOP,
+	HELP_GROUP_SETTINGS,
+	HELP_GROUP_ACCESS,
+	NUMBER_OF_HELP_GROUPS
+};
+
 /* ---------- structures */
 
 struct server_command
@@ -186,6 +242,17 @@ struct server_command
 	/* only while the server hosts a game */
 	boolean needs_game;
 	boolean (*execute)(struct command_line const *line, boolean json, struct command_output *output);
+	/* the task help lists it under, and a line that runs it */
+	short help_group;
+	char const *example;
+};
+
+/* a task of help's: the word that lists it alone (help moderation), and
+its heading */
+struct help_group
+{
+	char const *word;
+	char const *heading;
 };
 
 /* a player of the server's game, as the commands show it */
@@ -227,6 +294,11 @@ static boolean command_chat(struct command_line const *line, boolean json, struc
 static boolean command_welcome(struct command_line const *line, boolean json, struct command_output *output);
 static boolean command_mute(struct command_line const *line, boolean json, struct command_output *output);
 static boolean command_unmute(struct command_line const *line, boolean json, struct command_output *output);
+static boolean command_op(struct command_line const *line, boolean json, struct command_output *output);
+static boolean command_deop(struct command_line const *line, boolean json, struct command_output *output);
+static boolean command_ops(struct command_line const *line, boolean json, struct command_output *output);
+static int server_ops_chat_check(int machine_index, int slot, char const *text, int length);
+static void server_ops_update(void);
 static boolean command_team(struct command_line const *line, boolean json, struct command_output *output);
 static boolean command_lock(struct command_line const *line, boolean json, struct command_output *output);
 static boolean command_unlock(struct command_line const *line, boolean json, struct command_output *output);
@@ -256,160 +328,227 @@ static boolean command_link_status(struct command_line const *line, boolean json
 
 static struct server_command const server_commands[] =
 {
-	{ "help", "help [command]", "Lists the commands, or tells what one does.", 1, 2, FALSE, command_help },
+	{ "help", "help [task|command]", "Lists the commands by task, a task's alone (players, moderation, messages, "
+		"maps, playlists, gametypes, workshop, settings, access), or what one command does.", 1, 2, FALSE,
+		command_help, HELP_GROUP_HELP,
+		"help moderation" },
+	{ "sv_help", "sv_help [task|command]", "The same as help.", 1, 2, FALSE, command_help, HELP_GROUP_HELP,
+		"sv_help sv_kick" },
 	{ "sv_steam_link", "sv_steam_link [cancel]", "Links a Steam account for Workshop downloads: prints a QR code to "
 		"scan with the Steam app (Steam Guard), and its address. The server never sees a password.", 1, 2, FALSE,
-		command_steam_link },
+		command_steam_link, HELP_GROUP_WORKSHOP, "sv_steam_link" },
 	{ "sv_steam_unlink", "sv_steam_unlink", "Forgets the Steam account here and revokes it at Steam. Maps already "
-		"downloaded keep working.", 1, 1, FALSE, command_steam_unlink },
+		"downloaded keep working.", 1, 1, FALSE, command_steam_unlink, HELP_GROUP_WORKSHOP, "sv_steam_unlink" },
 	{ "sv_workshop_get", "sv_workshop_get <item id>", "Downloads an MCC Workshop item (its id from its Steam page) "
 		"into the server's data folder; its maps then go in sv_mapcycle_add as mcc_maps\\<id>\\<map>.", 2, 2, FALSE,
-		command_workshop_get },
-	{ "sv_status", "sv_status", "The server: its name, version, map and game type, players and uptime.", 1, 1, FALSE,
-		command_status },
+		command_workshop_get, HELP_GROUP_WORKSHOP, "sv_workshop_get 1234567890" },
+	{ "sv_status", "sv_status", "The server: its name, game, version, map and game type, players and uptime.", 1, 1, FALSE,
+		command_status, HELP_GROUP_PLAYERS, "sv_status" },
 	{ "sv_players", "sv_players", "The players: number, name, team, score, ping and hardware id.", 1, 1, FALSE,
-		command_players },
+		command_players, HELP_GROUP_PLAYERS, "sv_players" },
 	{ "sv_evidence", "sv_evidence [player]", "What the server refused of each player's machine this game: "
 		"movement and vehicle predictions out of bounds, hit reports that failed validation, windows its clock ran "
 		"fast. Evidence for moderators, never a verdict: a bad connection makes some too.", 1, 2, FALSE,
-		command_evidence },
+		command_evidence, HELP_GROUP_MODERATION, "sv_evidence 3" },
 	{ "sv_warn", "sv_warn <player> <reason>", "Warns a player: their game shows the reason, if it is a "
-		"ChupathingyCE game (Delta Peer); the warning is in the audit file either way.", 3, 3, TRUE, command_warn },
+		"ChupathingyCE game (Delta Peer); the warning is in the audit file either way.", 3, 3, TRUE, command_warn,
+		HELP_GROUP_MODERATION, "sv_warn 3 Please keep it friendly" },
 	{ "sv_say", "sv_say <text>", "A server message: a line in the chat of every ChupathingyCE player (in quotes for "
-		"more than a word). OpenCE players do not see it.", 2, 2, TRUE, command_say },
+		"more than a word). OpenCE players do not see it.", 2, 2, TRUE, command_say,
+		HELP_GROUP_MESSAGES, "sv_say \"Next map in two minutes\"" },
 	{ "sv_chat", "sv_chat [on|team|off]", "Shows or sets the players' text chat: on, team lines alone, or off; saved "
-		"in admin/settings.toml.", 1, 2, FALSE, command_chat },
+		"in admin/settings.toml.", 1, 2, FALSE, command_chat, HELP_GROUP_MESSAGES, "sv_chat team" },
 	{ "sv_welcome", "sv_welcome [text|off]", "Shows or sets the welcome: a server message each Chupathingy player "
-		"gets in their chat as they join; off for none. Saved in admin/settings.toml.", 1, 2, FALSE, command_welcome },
+		"gets in their chat as they join (every player, with sv_set welcome_everyone true); off for none. Saved in "
+		"admin/settings.toml.", 1, 2, FALSE, command_welcome,
+		HELP_GROUP_MESSAGES, "sv_welcome \"Welcome! Be nice, have fun.\"" },
 	{ "sv_mute", "sv_mute <player> [minutes]", "Stops passing on a player's chat lines, until they leave or for a "
-		"while; their game is told. Server messages still reach them.", 2, 3, TRUE, command_mute },
-	{ "sv_unmute", "sv_unmute <player>", "Passes a muted player's chat lines on again.", 2, 2, TRUE, command_unmute },
+		"while; their game is told. Server messages still reach them.", 2, 3, TRUE, command_mute,
+		HELP_GROUP_MODERATION, "sv_mute 3 10" },
+	{ "sv_unmute", "sv_unmute <player>", "Passes a muted player's chat lines on again.", 2, 2, TRUE, command_unmute,
+		HELP_GROUP_MODERATION, "sv_unmute 3" },
+	{ "sv_op", "sv_op <player>", "Makes a player an OP, with a code of their own said in the answer (from the "
+		"control panel or its API alone). They say !op <code> in the chat after joining; their chat then runs !kick, "
+		"!ban, !mute and !unmute with a moderator's role, and their lines show [OP]. Again for an OP: a new code.",
+		2, 2, TRUE, command_op, HELP_GROUP_MODERATION, "sv_op 3" },
+	{ "sv_deop", "sv_deop <#number|name|player>", "Takes an OP out of ops.txt (#number from sv_ops, their name, or "
+		"a player in the game).", 2, 2, FALSE, command_deop, HELP_GROUP_MODERATION, "sv_deop #0" },
+	{ "sv_ops", "sv_ops", "The OPs of ops.txt, and who is signed in.", 1, 1, FALSE, command_ops,
+		HELP_GROUP_MODERATION, "sv_ops" },
 	{ "sv_kick", "sv_kick <player> [reason]", "Drops a player (a number from sv_players, or a name) and every "
-		"player of their machine. They may join again.", 2, 3, TRUE, command_kick },
+		"player of their machine. They may join again.", 2, 3, TRUE, command_kick,
+		HELP_GROUP_MODERATION, "sv_kick \"Master Chief\" spawn camping" },
 	{ "sv_team", "sv_team <player> <red|blue>", "Moves a player to a team in a team game: they respawn on it at "
 		"once, with no penalty (as changing teams does), whatever the team_change setting says.", 3, 3, TRUE,
-		command_team },
+		command_team, HELP_GROUP_PLAYERS, "sv_team 3 blue" },
 	{ "sv_ban", "sv_ban <player> [duration] [reason]", "Drops a player and keeps their machine out (by its "
-		"hardware id and address, and the Delta accounts and device its game proved, in bans.txt), for ever or for a "
-		"while: 30m, 2h, 7d, 1d12h.", 2, 4, TRUE,
-		command_ban },
+		"hardware id and address, and the Delta accounts and device its game proved, in bans.txt), for ever, for a "
+		"while (30m, 2h, 7d, 1d12h) or for a number of games (3g: the next three; again adds to what's left).", 2, 4,
+		TRUE,
+		command_ban, HELP_GROUP_MODERATION, "sv_ban 3 2h cheating" },
+#ifdef HALO_SERVER
+	{ "sv_ban_shared", "sv_ban_shared <player> [duration] [reason]", "Bans as sv_ban does, and in the bans file this "
+		"server shares with others (HALO_DEDICATED_SHARED_BANS), so every server reading it keeps the machine out.",
+		2, 4, TRUE, command_ban, HELP_GROUP_MODERATION, "sv_ban_shared 3 forever cheating" },
+#endif
 	{ "sv_unban", "sv_unban <ban>", "Takes a ban (its number in sv_banlist) out of bans.txt; a shared list's ban "
-		"(S and its digits in sv_banlist) lets that player in on this server alone.", 2, 2, FALSE, command_unban },
+		"(S and its digits in sv_banlist) lets that player in on this server alone; a shared bans file's (G and its "
+		"digits) is lifted on every server reading the file.", 2, 2, FALSE, command_unban,
+		HELP_GROUP_MODERATION, "sv_unban 1" },
 	{ "sv_banlist", "sv_banlist", "The bans in bans.txt: number, when, hardware id, players, how long; then the shared "
 		"lists' (S and the first 8 digits of each ref), with their list and the server that banned.", 1, 1, FALSE,
-		command_banlist },
+		command_banlist, HELP_GROUP_MODERATION, "sv_banlist" },
 	{ "sv_ban_account", "sv_ban_account <account> [duration] [reason]", "Bans a Delta account (32 hex digits, from a "
 		"report or sv_players) that need not be in the game, for ever or for a while: a bans.txt line with only its "
-		"account.", 2, 4, FALSE, command_ban_account },
+		"account.", 2, 4, FALSE, command_ban_account,
+		HELP_GROUP_MODERATION, "sv_ban_account 0123456789abcdef0123456789abcdef 7d cheating" },
 	{ "sv_lock", "sv_lock", "Locks joins: no new players until sv_unlock (those in the game stay). The game list "
 		"shows it. It ends by itself once the server has been empty for 10 seconds, and isn't kept across a restart.",
-		1, 1, FALSE, command_lock },
-	{ "sv_unlock", "sv_unlock", "Unlocks joins.", 1, 1, FALSE, command_unlock },
+		1, 1, FALSE, command_lock, HELP_GROUP_PLAYERS, "sv_lock" },
+	{ "sv_unlock", "sv_unlock", "Unlocks joins.", 1, 1, FALSE, command_unlock, HELP_GROUP_PLAYERS, "sv_unlock" },
 #ifdef HALO_SERVER
 	{ "sv_reports", "sv_reports [all]", "Players' reports of other players: the open ones, newest first (all: the "
-		"closed ones too), with the server's refusals of the reported player then.", 1, 2, FALSE, command_reports },
+		"closed ones too), with the server's refusals of the reported player then.", 1, 2, FALSE, command_reports,
+		HELP_GROUP_MODERATION, "sv_reports all" },
 	{ "sv_report_close", "sv_report_close <number>", "Closes a report (its number in sv_reports).", 2, 2, FALSE,
-		command_report_close },
+		command_report_close, HELP_GROUP_MODERATION, "sv_report_close 2" },
+	{ "sv_report_dismiss", "sv_report_dismiss <number>", "Closes a report as nothing to act on.", 2, 2, FALSE,
+		command_report_close, HELP_GROUP_MODERATION, "sv_report_dismiss 2" },
+	{ "sv_report_reopen", "sv_report_reopen <number>", "Opens a closed or dismissed report again (sv_reports all).",
+		2, 2, FALSE, command_report_close, HELP_GROUP_MODERATION, "sv_report_reopen 2" },
 	{ "sv_ban_lists", "sv_ban_lists", "The shared ban lists this server takes (picked on the site's My servers) and "
-		"whether it shares its own bans (ban_share).", 1, 1, FALSE, command_ban_lists },
+		"whether it shares its own bans (ban_share).", 1, 1, FALSE, command_ban_lists,
+		HELP_GROUP_MODERATION, "sv_ban_lists" },
+	{ "sv_history", "sv_history <player|name|hwid|addr#tag>", "Every name a machine used here, and every machine a "
+		"name was used from, by hardware id or address (join_history.txt, with join_history on). Addresses show as "
+		"tags.", 2, 2, FALSE, server_identity_command_history, HELP_GROUP_MODERATION, "sv_history ifty" },
 #endif
 	{ "sv_map", "sv_map <map> <game type>", "Plays a map (bloodgulch, a Custom Edition map as name@ce, a HaloMD map as "
 		"name@md, a Halo PC map as name@pc, an Xbox map pack's as name@pack: wizard@cex) and game type (slayer, ctf, "
-		"...) now; then the playlist goes on.", 3, 3, FALSE, command_map },
+		"...) now; then the playlist goes on.", 3, 3, FALSE, command_map, HELP_GROUP_MAPS, "sv_map bloodgulch ctf" },
 	{ "sv_maps", "sv_maps", "The maps this server can play (its multiplayer maps: Xbox, name@ce, name@md, name@pc, "
 		"the Xbox map packs' name@pack) and "
-		"the game types sv_map takes.", 1, 1, FALSE, command_maps },
-	{ "sv_mapcycle", "sv_mapcycle", "The playlist, and which entry is played.", 1, 1, FALSE, command_mapcycle },
+		"the game types sv_map takes.", 1, 1, FALSE, command_maps, HELP_GROUP_MAPS, "sv_maps" },
+	{ "sv_mapcycle", "sv_mapcycle", "The playlist, and which entry is played.", 1, 1, FALSE, command_mapcycle,
+		HELP_GROUP_MAPS, "sv_mapcycle" },
 	{ "sv_mapcycle_next", "sv_mapcycle_next", "Skips to the playlist's next entry now.", 1, 1, TRUE,
-		command_mapcycle_next },
+		command_mapcycle_next, HELP_GROUP_MAPS, "sv_mapcycle_next" },
 	{ "sv_end_game", "sv_end_game", "Ends the game in progress (its carnage report shows, then the next entry).",
-		1, 1, TRUE, command_end_game },
+		1, 1, TRUE, command_end_game, HELP_GROUP_MAPS, "sv_end_game" },
 	{ "sv_maxplayers", "sv_maxplayers [count]", "Shows or sets the most players a game takes (from the next "
 		"lobby, or the lobby now), saved in admin/settings.toml unless the environment sets it.", 1, 2, FALSE,
-		command_maxplayers },
+		command_maxplayers, HELP_GROUP_SETTINGS, "sv_maxplayers 12" },
 	{ "sv_name", "sv_name [name]", "Shows or sets the server's name on the lists (15 characters at most), saved in "
 		"admin/settings.toml unless the environment sets it.", 1, 2, FALSE,
-		command_name },
+		command_name, HELP_GROUP_SETTINGS, "sv_name \"My Server\"" },
 	{ "sv_name_filter", "sv_name_filter [0|1]", "Shows or sets whether players with a blocked name (blocked_names.txt "
-		"in the data folder) are warned and kicked; saved in admin/settings.toml.", 1, 2, FALSE, command_name_filter },
+		"in the data folder) are warned and kicked; saved in admin/settings.toml.", 1, 2, FALSE, command_name_filter,
+		HELP_GROUP_MODERATION, "sv_name_filter 1" },
 	/* (the playlists, game types and settings: server_admin.c) */
 	{ "sv_playlists", "sv_playlists", "The playlists: the server's own (playlists/) and those made here "
-		"(admin/playlists/), and which is played.", 1, 1, FALSE, server_admin_playlists },
+		"(admin/playlists/), and which is played.", 1, 1, FALSE, server_admin_playlists,
+		HELP_GROUP_PLAYLISTS, "sv_playlists" },
 	{ "sv_playlist", "sv_playlist <name>", "A playlist's games, and any that cannot be played.", 2, 2, FALSE,
-		server_admin_playlist },
+		server_admin_playlist, HELP_GROUP_PLAYLISTS, "sv_playlist free_for_all" },
 	{ "sv_playlist_new", "sv_playlist_new <name> [from]", "Makes a playlist, empty or a copy of another.", 2, 3, FALSE,
-		server_admin_playlist_new },
+		server_admin_playlist_new, HELP_GROUP_PLAYLISTS, "sv_playlist_new weekend free_for_all" },
 	{ "sv_playlist_add", "sv_playlist_add <name> <map> <game type> [position]", "Adds a game to a playlist (at the "
-		"end, or at a position).", 4, 5, FALSE, server_admin_playlist_add },
+		"end, or at a position).", 4, 5, FALSE, server_admin_playlist_add,
+		HELP_GROUP_PLAYLISTS, "sv_playlist_add weekend sidewinder ctf" },
 	{ "sv_playlist_remove", "sv_playlist_remove <name> <number>", "Takes a game out of a playlist.", 3, 3, FALSE,
-		server_admin_playlist_remove },
+		server_admin_playlist_remove, HELP_GROUP_PLAYLISTS, "sv_playlist_remove weekend 2" },
 	{ "sv_playlist_move", "sv_playlist_move <name> <from> <to>", "Moves a playlist's game to another position.",
-		4, 4, FALSE, server_admin_playlist_move },
+		4, 4, FALSE, server_admin_playlist_move, HELP_GROUP_PLAYLISTS, "sv_playlist_move weekend 5 1" },
 	{ "sv_playlist_delete", "sv_playlist_delete <name>", "Deletes a playlist made here (never the server's own).",
-		2, 2, FALSE, server_admin_playlist_delete },
+		2, 2, FALSE, server_admin_playlist_delete, HELP_GROUP_PLAYLISTS, "sv_playlist_delete weekend" },
 	{ "sv_playlist_use", "sv_playlist_use <name>", "Plays a playlist from the next game (in the lobby, now), and "
-		"keeps it across restarts.", 2, 2, FALSE, server_admin_playlist_use },
+		"keeps it across restarts.", 2, 2, FALSE, server_admin_playlist_use,
+		HELP_GROUP_PLAYLISTS, "sv_playlist_use weekend" },
 	{ "sv_playlist_save", "sv_playlist_save <name>", "Saves a playlist's whole file (the control API's: POST "
-		"/v1/file).", 2, 2, FALSE, server_admin_playlist_save },
+		"/v1/file).", 2, 2, FALSE, server_admin_playlist_save, HELP_GROUP_HELP, "sv_playlist_save weekend" },
 	{ "sv_mapcycle_add", "sv_mapcycle_add <map> <game type>", "Adds a game to the end of the playlist played (saved "
-		"in admin/playlists).", 3, 3, FALSE, server_admin_mapcycle_add },
+		"in admin/playlists).", 3, 3, FALSE, server_admin_mapcycle_add,
+		HELP_GROUP_PLAYLISTS, "sv_mapcycle_add hangemhigh slayer" },
 	{ "sv_mapcycle_del", "sv_mapcycle_del <number>", "Takes a game out of the playlist played (saved in "
-		"admin/playlists).", 2, 2, FALSE, server_admin_mapcycle_del },
+		"admin/playlists).", 2, 2, FALSE, server_admin_mapcycle_del, HELP_GROUP_PLAYLISTS, "sv_mapcycle_del 4" },
 	{ "sv_gametypes", "sv_gametypes", "The game types: the built-ins and the files in admin/gametypes.", 1, 1, FALSE,
-		server_admin_gametypes },
-	{ "sv_gametype", "sv_gametype <name>", "A game type's settings.", 2, 2, FALSE, server_admin_gametype },
+		server_admin_gametypes, HELP_GROUP_GAMETYPES, "sv_gametypes" },
+	{ "sv_gametype", "sv_gametype <name>", "A game type's settings.", 2, 2, FALSE, server_admin_gametype,
+		HELP_GROUP_GAMETYPES, "sv_gametype slayer" },
 	{ "sv_gametype_new", "sv_gametype_new <name> <base>", "Makes a game type file from a built-in or another.",
-		3, 3, FALSE, server_admin_gametype_new },
+		3, 3, FALSE, server_admin_gametype_new, HELP_GROUP_GAMETYPES, "sv_gametype_new snipers slayer" },
 	{ "sv_gametype_set", "sv_gametype_set <name> <setting> <value>", "Changes a game type file's setting "
-		"(sv_gametype lists them).", 4, 4, FALSE, server_admin_gametype_set },
+		"(sv_gametype lists them).", 4, 4, FALSE, server_admin_gametype_set,
+		HELP_GROUP_GAMETYPES, "sv_gametype_set snipers score_limit 25" },
 	{ "sv_gametype_delete", "sv_gametype_delete <name>", "Deletes a game type file no playlist plays.", 2, 2, FALSE,
-		server_admin_gametype_delete },
+		server_admin_gametype_delete, HELP_GROUP_GAMETYPES, "sv_gametype_delete snipers" },
 	{ "sv_gametype_save", "sv_gametype_save <name>", "Saves a game type's whole file (the control API's: POST "
-		"/v1/file).", 2, 2, FALSE, server_admin_gametype_save },
+		"/v1/file).", 2, 2, FALSE, server_admin_gametype_save, HELP_GROUP_HELP, "sv_gametype_save snipers" },
 	{ "sv_settings", "sv_settings", "The settings: each one's value, and where it comes from.", 1, 1, FALSE,
-		server_admin_settings },
+		server_admin_settings, HELP_GROUP_SETTINGS, "sv_settings" },
 	{ "sv_set", "sv_set <setting> <value>", "Changes a setting and saves it (admin/settings.toml).", 3, 3, FALSE,
-		server_admin_set },
+		server_admin_set, HELP_GROUP_SETTINGS, "sv_set postgame_seconds 15" },
 #ifdef HALO_SERVER
 	/* (Delta Control's roles: server/docs/moderation.md) */
 	{ "sv_mod_list", "sv_mod_list", "Everyone with a role here and where it comes from: the moderators file, "
 		"the control panel's accounts (bound to a game or not) and the site's profiles (capped by "
-		"HALO_DEDICATED_LINK_ROLE; cached while the site cannot be reached).", 1, 1, FALSE, command_mod_list },
+		"HALO_DEDICATED_LINK_ROLE; cached while the site cannot be reached).", 1, 1, FALSE, command_mod_list,
+		HELP_GROUP_ACCESS, "sv_mod_list" },
 	{ "sv_mod_add", "sv_mod_add <player|key|account> <role> [name]", "Gives a player (once their game has proved "
 		"its moderator key or their Delta profile: sv_players), a moderator key or a Delta account (32 hex digits) a "
-		"role: moderator, admin or owner (moderators.txt).", 3, 4, FALSE, command_mod_add },
+		"role: moderator, admin or owner (moderators.txt).", 3, 4, FALSE, command_mod_add,
+		HELP_GROUP_ACCESS, "sv_mod_add 3 moderator" },
 	{ "sv_mod_remove", "sv_mod_remove <key|name>", "Takes a moderator out of moderators.txt.", 2, 2, FALSE,
-		command_mod_remove },
+		command_mod_remove, HELP_GROUP_ACCESS, "sv_mod_remove grif" },
 	{ "sv_link", "sv_link", "Links the server to an account on the Chupathingy site (Delta Control): prints a "
-		"link to open there, signed in.", 1, 1, FALSE, command_link },
+		"link to open there, signed in.", 1, 1, FALSE, command_link, HELP_GROUP_SETTINGS, "sv_link" },
 	{ "sv_unlink", "sv_unlink", "Unlinks the server from the Chupathingy site: its credential stops working.", 1, 1,
-		FALSE, command_unlink },
+		FALSE, command_unlink, HELP_GROUP_SETTINGS, "sv_unlink" },
 	{ "sv_link_status", "sv_link_status", "Whether the server is linked to the Chupathingy site, and to whom.", 1, 1,
-		FALSE, command_link_status },
+		FALSE, command_link_status, HELP_GROUP_SETTINGS, "sv_link_status" },
 #endif
 	/* (the console's own: server_control.c runs them before they get here) */
 	{ "sv_admin_list", "sv_admin_list", "The control API's credentials (console only).", 1, 1, FALSE,
-		command_console_only },
+		command_console_only, HELP_GROUP_ACCESS, "sv_admin_list" },
 	{ "sv_admin_add", "sv_admin_add <name>", "Makes another credential, a token of its own for one admin, and "
-		"prints its token once (console only).", 2, 2, FALSE, command_console_only },
+		"prints its token once (console only).", 2, 2, FALSE, command_console_only,
+		HELP_GROUP_ACCESS, "sv_admin_add discord-bot" },
 	{ "sv_admin_rotate", "sv_admin_rotate <name>", "Gives a credential a new token, printed once; the old one and its "
-		"web sessions stop working (console only).", 2, 2, FALSE, command_console_only },
+		"web sessions stop working (console only).", 2, 2, FALSE, command_console_only,
+		HELP_GROUP_ACCESS, "sv_admin_rotate admin" },
 	{ "sv_admin_remove", "sv_admin_remove <name>", "Takes a credential out; its token and web sessions stop "
-		"working (console only).", 2, 2, FALSE, command_console_only },
+		"working (console only).", 2, 2, FALSE, command_console_only,
+		HELP_GROUP_ACCESS, "sv_admin_remove discord-bot" },
 	{ "sv_account_list", "sv_account_list", "The control panel's accounts (console only).", 1, 1, FALSE,
-		command_console_only },
+		command_console_only, HELP_GROUP_ACCESS, "sv_account_list" },
 	{ "sv_account_invite", "sv_account_invite <role>", "An invitation for a new account of a role, printed once "
-		"(console only).", 2, 2, FALSE, command_console_only },
+		"(console only).", 2, 2, FALSE, command_console_only, HELP_GROUP_ACCESS, "sv_account_invite moderator" },
 	{ "sv_account_role", "sv_account_role <name> <role>", "Changes an account's role (console only).", 3, 3, FALSE,
-		command_console_only },
+		command_console_only, HELP_GROUP_ACCESS, "sv_account_role grif admin" },
 	{ "sv_account_remove", "sv_account_remove <name>", "Takes an account out; its sessions end (console only).",
-		2, 2, FALSE, command_console_only },
+		2, 2, FALSE, command_console_only, HELP_GROUP_ACCESS, "sv_account_remove grif" },
 	{ "sv_account_reset", "sv_account_reset <name>", "A code to set an account's password again (and turn off its "
-		"second factor), printed once (console only).", 2, 2, FALSE, command_console_only },
+		"second factor), printed once (console only).", 2, 2, FALSE, command_console_only,
+		HELP_GROUP_ACCESS, "sv_account_reset grif" },
 	{ "sv_account_setup", "sv_account_setup", "A new setup code for the first owner's account, while there is none "
-		"(console only).", 1, 1, FALSE, command_console_only },
+		"(console only).", 1, 1, FALSE, command_console_only, HELP_GROUP_ACCESS, "sv_account_setup" },
 	{ "sv_setup_start", "sv_setup_start", "Starts hosting a server that waits for its first-run setup, with the "
-		"settings it has (console only).", 1, 1, FALSE, command_console_only },
+		"settings it has (the console, or chupathingyce-server cmd sv_setup_start).", 1, 1, FALSE,
+		command_console_only, HELP_GROUP_ACCESS, "sv_setup_start" },
+};
+
+static struct help_group const help_groups[NUMBER_OF_HELP_GROUPS] =
+{
+	{ "help", "Help" },
+	{ "players", "Players" },
+	{ "moderation", "Moderation" },
+	{ "messages", "Messages and chat" },
+	{ "maps", "Maps" },
+	{ "playlists", "Playlists (the server's own in playlists/, yours in admin/playlists/)" },
+	{ "gametypes", "Game types (the built-ins, and yours: a file each in admin/gametypes/)" },
+	{ "workshop", "Steam Workshop maps" },
+	{ "settings", "Settings and the site link" },
+	{ "access", "People who run the server: roles, and the control panel's accounts and tokens" },
 };
 
 /* the game types sv_map takes (game_engine_get_variant_by_name's) */
@@ -441,6 +580,8 @@ static struct
 	/* what it was done to, and why, for the audit (the commands set them) */
 	char target[96];
 	char reason[COMMAND_LINE_REASON_SIZE];
+	/* the answer says a secret (sv_op's code): the audit keeps none of it */
+	boolean secret;
 } server_command_running;
 
 /* the blocked names (sv_name_filter): each player slot's name as it was
@@ -459,6 +600,26 @@ static struct
 		unsigned long kick_time;
 	} slots[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 } server_names_globals;
+
+/* the reserved names (server_commands_set_reserved_names): on unless set
+off; reserved_names.txt's names, as read; and each player slot's name as
+it was last looked at, and a kick waiting for a player who was warned */
+static struct
+{
+	boolean off;
+	boolean loaded;
+	unsigned long check_time;
+	int count;
+	char names[RESERVED_NAMES_KEPT][32];
+	struct
+	{
+		boolean checked;
+		long machine_index;
+		unsigned int name[32];
+		long name_length;
+		unsigned long kick_time;
+	} slots[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
+} server_reserved_names;
 
 /* bans.txt's name rules (name=): each player slot's name as it was last
 looked at, and a ban that could not drop its machine yet (tried again) */
@@ -685,7 +846,7 @@ static boolean find_player(
 			begins_count, text);
 		return FALSE;
 	}
-	command_output_printf(output, "no player's name begins with \"%s\"\n", text);
+	command_output_printf(output, "no player's name begins with \"%s\" (sv_players lists the players)\n", text);
 	return FALSE;
 }
 
@@ -798,7 +959,7 @@ boolean server_map_playable(
 		index = mcc_maps_find(map);
 		if (index == NONE)
 		{
-			command_output_printf(output, "no MCC map %s in " GAME_ASSETS_SHOWN_MCC "\n", map);
+			command_output_printf(output, "no MCC map %s in " GAME_ASSETS_SHOWN_MCC " (sv_maps lists the maps it can play)\n", map);
 			return FALSE;
 		}
 		if (mcc_maps_campaign(index))
@@ -809,13 +970,55 @@ boolean server_map_playable(
 		return TRUE;
 #endif
 	}
+#ifdef HALO_HALO2
+	/* (Halo 2 or Halo 3 mode: that game's multiplayer maps alone, the
+	server's own files in maps_halo2 or maps_halo3, read in place:
+	halo2_mode.c) */
+	if (halo2_mode_active())
+	{
+		if (!halo2_mode_multiplayer_map(map))
+		{
+			boolean halo3 = halo2_mode_game() == 3;
+			char folder[1024];
+			char const *shown = halo3 ? HALO3_MODE_FOLDER : HALO2_MODE_FOLDER;
+
+			/* (the folder the files were found in: the data folder's
+			maps_halo3_mcc, say, by its name alone, or MCC's own) */
+			if (halo3 ? !halo3odst_mode_active() && halo3_files_folder(folder, sizeof(folder)) && !halo3_files_local() :
+				halo2_files_folder(folder, sizeof(folder)) && !halo2_files_local())
+			{
+				shown = halo3 ? "MCC's " HALO3_FILES_MCC_FOLDER " folder" : "MCC's " HALO2_FILES_MCC_FOLDER " folder";
+			}
+			else if (halo3 ? halo3_files_folder(folder, sizeof(folder)) : halo2_files_folder(folder, sizeof(folder)))
+			{
+				char *end = folder + strlen(folder);
+
+				while (end > folder && (end[-1] == '/' || end[-1] == '\\'))
+					*--end = 0;
+				while (end > folder && end[-1] != '/' && end[-1] != '\\')
+					end--;
+				if (*end)
+					shown = end;
+			}
+			command_output_printf(output, "no Halo %d multiplayer map %s in %s (sv_maps lists the maps it can "
+				"play)\n", halo3 ? 3 : 2, map, shown);
+			return FALSE;
+		}
+		return TRUE;
+	}
+#endif
 	family = map_family_parse(map, file, sizeof(file));
 	if (family == _map_family_xbox)
 	{
 		snprintf(path, sizeof(path), "%s%s.map", cache_files_map_directory(), file);
+		/* (Shadowrun mode: The Artifact's map, a solo map its layouts make
+		an arena of, shadowrun_layouts.c) */
+		if (shadowrun_mode_active() && shadowrun_layouts_map(file) && cache_files_map_installed(file))
+			return TRUE;
 		if (!file_is_multiplayer_map(path))
 		{
-			command_output_printf(output, "no multiplayer map %s in " GAME_ASSETS_SHOWN_XBOX "\n", file);
+			command_output_printf(output, "no multiplayer map %s in " GAME_ASSETS_SHOWN_XBOX " (sv_maps lists the maps it can "
+				"play)\n", file);
 			return FALSE;
 		}
 		return TRUE;
@@ -829,7 +1032,7 @@ boolean server_map_playable(
 			char pack[MAP_PACK_ID_LENGTH + 1], folder[GAME_ASSETS_NAME_LENGTH + 1];
 
 			map_family_pack_id(map, pack, sizeof(pack));
-			command_output_printf(output, "no multiplayer map %s in %s\n", file,
+			command_output_printf(output, "no multiplayer map %s in %s (sv_maps lists the maps it can play)\n", file,
 				game_assets_pack_shown(pack, folder, sizeof(folder)));
 			return FALSE;
 		}
@@ -839,7 +1042,8 @@ boolean server_map_playable(
 #ifdef HALO_CUSTOM_EDITION
 	if (!map_family_find(family, file, path, sizeof(path)) || !file_is_multiplayer_map(path))
 	{
-		command_output_printf(output, "no multiplayer map %s in %s\n", map, map_family_folder(family));
+		command_output_printf(output, "no multiplayer map %s in %s (sv_maps lists the maps it can play)\n", map,
+			map_family_folder(family));
 		return FALSE;
 	}
 	/* (nor without Custom Edition's resource maps, which every map past the
@@ -872,6 +1076,76 @@ boolean server_map_playable(
 #endif
 }
 
+/* the game the server plays (server_admin.h) */
+void server_commands_title(
+	char const **id,
+	char const **name,
+	char const **files,
+	char const **files_name)
+{
+	char const *set = NULL;
+
+	*id = "halo";
+	*name = "Halo";
+	if (shadowrun_mode_active())
+	{
+		*id = "shadowrun";
+		*name = "Shadowrun";
+	}
+#ifdef HALO_HALO2
+	else if (halo2_mode_active())
+	{
+		boolean odst = halo3odst_mode_active();
+		boolean halo3 = halo3_mode_active();
+
+		*id = odst ? "halo3odst" : halo3 ? "halo3" : "halo2";
+		*name = odst ? "Halo 3: ODST" : halo3 ? "Halo 3" : "Halo 2";
+		set = odst ? NULL : halo3 ? halo3_files_set() : halo2_files_set();
+	}
+#endif
+	*files = set;
+	*files_name = !set ? NULL : !strcmp(set, "mcc") ? "MCC" : !strcmp(set, "xbox360") ? "Xbox 360" :
+		!strcmp(set, "xbox") ? "Xbox" : set;
+}
+
+/* the playlist's title for the lobby's card (Halo 2 and Halo 3 modes), or
+NULL for none */
+static char const *playlist_title(
+	void)
+{
+	char const *title = getenv("HALO_DEDICATED_PLAYLIST_TITLE");
+
+	return title && title[0] ? title : NULL;
+}
+
+void server_commands_say_what_it_plays(
+	void)
+{
+	struct dedicated_status status;
+	char const *id, *name, *files, *files_name;
+	char const *title = playlist_title();
+	char game[48], bots[96] = "";
+
+	dedicated_server_get_status(&status);
+	server_commands_title(&id, &name, &files, &files_name);
+	if (files_name)
+		snprintf(game, sizeof(game), "%s (%s files)", name, files_name);
+	else
+		snprintf(game, sizeof(game), "%s", name);
+#if HALO_MPBOTS
+	if (config_boolean("mpbots.dedicated") && config_integer("mpbots.count") > 0 && !server_matchmaking_active())
+	{
+		long count = (long)config_integer("mpbots.count");
+
+		snprintf(bots, sizeof(bots), "; %ld bot%s, one leaving as each person joins (mpbots.dedicated)", count,
+			count == 1 ? "" : "s");
+	}
+#endif
+	platform_log("dedicated: plays %s: the playlist %s%s%s%s, %ld game%s; up to %ld players%s", game, status.playlist,
+		title ? " (\"" : "", title ? title : "", title ? "\")" : "", status.entry_count, status.entry_count == 1 ? "" : "s",
+		status.maximum_players, bots);
+}
+
 static void print_status(
 	struct command_output *output,
 	boolean json)
@@ -880,9 +1154,17 @@ static void print_status(
 	struct network_game_server *server = global_network_game_server_get();
 	struct network_game *game = server ? network_game_server_get_game(server) : NULL;
 	long players = game ? game->player_count : 0;
+	long bots = 0;
 	char uptime[32], following[64];
+	char const *title_id, *title_name, *files, *files_name;
 
+#if HALO_MPBOTS
+	/* (the multiplayer bots apart, mpbots.dedicated: players are people) */
+	bots = game ? mpbots_lobby_bot_players() : 0;
+	players = players > bots ? players - bots : 0;
+#endif
 	dedicated_server_get_status(&status);
+	server_commands_title(&title_id, &title_name, &files, &files_name);
 	if (json)
 	{
 		command_output_printf(output, "{\"name\": ");
@@ -911,6 +1193,21 @@ static void print_status(
 			"\"minimum_players\": %ld, \"public\": %s, \"idle_limit_minutes\": %ld, \"uptime_seconds\": %lu",
 			status.entry + 1, status.entry_count, players, status.maximum_players, status.minimum_players,
 			status.public_game ? "true" : "false", status.idle_limit, status.uptime_seconds);
+		/* (additive: the game and its set of files, null for a game with
+		one; the playlist's title, null for none) */
+		command_output_printf(output, ", \"game\": \"%s\", \"files\": ", title_id);
+		if (files)
+			command_output_printf(output, "\"%s\"", files);
+		else
+			command_output_printf(output, "null");
+		command_output_printf(output, ", \"playlist_title\": ");
+		if (playlist_title())
+			command_output_json_string(output, playlist_title());
+		else
+			command_output_printf(output, "null");
+		/* (additive: the bots, when there are any) */
+		if (bots > 0)
+			command_output_printf(output, ", \"bots\": %ld", bots);
 		/* (additive: joins locked, late joiners waiting, open reports) */
 		command_output_printf(output, ", \"locked\": %s, \"late_join_hold\": %s", host_rules_joins_locked() ? "true" :
 			"false", host_rules_host_late_join_hold() ? "true" : "false");
@@ -932,11 +1229,50 @@ static void print_status(
 				command_output_printf(output, ", \"reach\": {%s}", reach);
 		}
 #endif
+		/* (additive: matchmaking mode's playlists, and a donated server's
+		state with its network; null when not in the mode) */
+		command_output_printf(output, ", \"matchmaking\": ");
+		if (server_matchmaking_active())
+		{
+			char const *at = server_matchmaking_playlists();
+			char const *donated = server_matchmaking_donated_state();
+			boolean first = TRUE;
+
+			command_output_printf(output, "{\"playlists\": [");
+			while (*at)
+			{
+				size_t word = strcspn(at, ", ");
+				char name[64];
+
+				if (word && word < sizeof(name))
+				{
+					memcpy(name, at, word);
+					name[word] = 0;
+					command_output_printf(output, "%s", first ? "" : ", ");
+					command_output_json_string(output, name);
+					first = FALSE;
+				}
+				at += word;
+				at += strspn(at, ", ");
+			}
+			command_output_printf(output, "], \"donated\": ");
+			if (donated[0])
+				command_output_json_string(output, donated);
+			else
+				command_output_printf(output, "null");
+			command_output_printf(output, "}");
+		}
+		else
+			command_output_printf(output, "null");
 		command_output_printf(output, "}");
 		return;
 	}
 	command_line_duration_text((long)status.uptime_seconds, uptime, sizeof(uptime));
 	command_output_printf(output, "name: %s\n", status.name);
+	if (files_name)
+		command_output_printf(output, "game: %s (%s files)\n", title_name, files_name);
+	else
+		command_output_printf(output, "game: %s\n", title_name);
 	delta_legacy_following(following, (int)sizeof(following));
 	command_output_printf(output, "version: %s (network version %d; %s)\n", updater_version(), delta_legacy_announce(),
 		following);
@@ -948,8 +1284,12 @@ static void print_status(
 			status.next_variant);
 	command_output_printf(output, "playlist: %s, entry %ld of %ld\n", status.playlist, status.entry + 1,
 		status.entry_count);
+	if (playlist_title())
+		command_output_printf(output, "playlist title: %s\n", playlist_title());
 	command_output_printf(output, "players: %ld of %ld (a game starts with %ld)\n", players, status.maximum_players,
 		status.minimum_players);
+	if (bots > 0)
+		command_output_printf(output, "bots: %ld (mpbots.dedicated)\n", bots);
 	command_output_printf(output, "public: %s\n", status.public_game ? "yes (in the Server Browser)" : "no");
 	if (host_rules_joins_locked())
 		command_output_printf(output, "joins: locked (sv_unlock)\n");
@@ -960,6 +1300,14 @@ static void print_status(
 	command_output_printf(output, "uptime: %s\n", status.uptime_seconds < 60 ? "under a minute" : uptime);
 	if (status.skipped[0])
 		command_output_printf(output, "last skipped: %s\n", status.skipped);
+	if (server_matchmaking_active())
+	{
+		char const *donated = server_matchmaking_donated_state();
+
+		command_output_printf(output, "matchmaking: %s (%s)\n", !donated[0] || !strcmp(donated, "approved") ?
+			"in the pool" : !strcmp(donated, "suspended") ? "donated, suspended by its network" :
+			"donated, waiting for its network to approve it", server_matchmaking_playlists());
+	}
 #ifdef HALO_SERVER
 	{
 		char reach[512];
@@ -977,21 +1325,77 @@ static boolean command_help(
 	boolean json,
 	struct command_output *output)
 {
+	char const *word = line->count == 2 ? line->words[1] : NULL;
+	long group = -1;
 	long index;
 
 	(void)json;
-	for (index = 0; index < (long)NUMBEROF(server_commands); index++)
+	if (word)
 	{
-		if (line->count == 2 && strcmp(server_commands[index].name, line->words[1]))
-			continue;
-		command_output_printf(output, "%-28s %s\n", server_commands[index].usage, server_commands[index].help);
-		if (line->count == 2)
-			return TRUE;
+		char prefixed[64];
+		long pass;
+
+		/* a command (help sv_kick), a task (help moderation), or a
+		command without its sv_ (help kick), in that order */
+		snprintf(prefixed, sizeof(prefixed), "sv_%s", word);
+		for (pass = 0; pass < 3 && group < 0; pass++)
+		{
+			if (pass == 1)
+			{
+				char const *task = word;
+
+				for (index = 0; index < NUMBER_OF_HELP_GROUPS; index++)
+				{
+					if (!strcmp(help_groups[index].word, task))
+						group = index;
+				}
+				continue;
+			}
+			for (index = 0; index < (long)NUMBEROF(server_commands); index++)
+			{
+				struct server_command const *command = &server_commands[index];
+
+				if (strcmp(command->name, pass ? prefixed : word))
+					continue;
+				command_output_printf(output, "%s\n    %s\n", command->usage, command->help);
+				if (strcmp(command->example, command->usage))
+					command_output_printf(output, "    Example: %s\n", command->example);
+				return TRUE;
+			}
+		}
+		if (group < 0)
+		{
+			command_output_printf(output, "no command or task %s. The tasks: players, moderation, messages, maps, "
+				"playlists, gametypes, workshop, settings, access. help alone lists every command.\n", line->words[1]);
+			return FALSE;
+		}
 	}
-	if (line->count == 2)
+	else
 	{
-		command_output_printf(output, "no command %s (help lists them)\n", line->words[1]);
-		return FALSE;
+		command_output_printf(output, "The commands, by task. help <task> lists one task (help moderation, help "
+			"playlists, help gametypes), and help <command> tells what one does (help sv_kick).\n");
+	}
+	for (index = 0; index < NUMBER_OF_HELP_GROUPS; index++)
+	{
+		long command_index;
+
+		if ((group >= 0 && index != group) || index == HELP_GROUP_HELP)
+			continue;
+		command_output_printf(output, "\n%s\n", help_groups[index].heading);
+		for (command_index = 0; command_index < (long)NUMBEROF(server_commands); command_index++)
+		{
+			struct server_command const *command = &server_commands[command_index];
+
+			if (command->help_group != index)
+				continue;
+			/* (a long usage on a line of its own) */
+			if (strlen(command->usage) > 28)
+				command_output_printf(output, "  %s\n  %-28s %s\n", command->usage, "", command->help);
+			else
+				command_output_printf(output, "  %-28s %s\n", command->usage, command->help);
+			if (strcmp(command->example, command->usage))
+				command_output_printf(output, "  %-28s Example: %s\n", "", command->example);
+		}
 	}
 	return TRUE;
 }
@@ -1060,7 +1464,13 @@ static boolean command_players(
 		{
 			command_output_printf(output, "%s{\"number\": %ld, \"name\": ", index ? ", " : "", player->number);
 			command_output_json_string(output, player->name);
-			command_output_printf(output, ", \"machine\": %ld, \"team\": ", player->machine_index);
+			command_output_printf(output, ", \"machine\": %ld, ", player->machine_index);
+#if HALO_MPBOTS
+			/* (a multiplayer bot, mpbots.dedicated: no person) */
+			if (mpbots_machine_is_bot(player->machine_index))
+				command_output_printf(output, "\"bot\": true, ");
+#endif
+			command_output_printf(output, "\"team\": ");
 			if (team)
 				command_output_json_string(output, team);
 			else
@@ -1249,6 +1659,19 @@ static boolean command_kick(
 	return TRUE;
 }
 
+#ifdef HALO_SERVER
+static void shared_ban_told(
+	boolean written,
+	char const *id,
+	struct command_output *output)
+{
+	if (written)
+		command_output_printf(output, "and in the shared bans file, for every server reading it (G%.8s)\n", id);
+	else
+		command_output_printf(output, "the shared bans file could not be written: banned on this server alone\n");
+}
+#endif
+
 static boolean command_ban(
 	struct command_line const *line,
 	boolean json,
@@ -1259,23 +1682,60 @@ static boolean command_ban(
 	char reason[96];
 	char duration_text[32];
 	long duration = 0;
+	long games = 0;
 	unsigned long until = 0;
 	char const *hardware_id;
+#ifdef HALO_SERVER
+	/* (sv_ban_shared: in the shared bans file too) */
+	boolean shared = !strcmp(line->words[0], "sv_ban_shared");
+	char shared_id[SERVER_BAN_FILE_ID_SIZE];
+
+	if (shared && !server_shared_bans_on())
+	{
+		command_output_printf(output, "no shared bans file here: set HALO_DEDICATED_SHARED_BANS (server/docs/"
+			"moderation.md), or ban here alone with sv_ban\n");
+		return FALSE;
+	}
+#endif
 
 	(void)json;
-	if (line->count >= 3 && !command_line_duration(line->words[2], &duration))
+	/* (a number of games, "3g": this server's games that start from now) */
+	if (line->count >= 3 && line->words[2][0] >= '1' && line->words[2][0] <= '9' &&
+		tolower((unsigned char)line->words[2][strlen(line->words[2]) - 1]) == 'g')
 	{
-		command_output_printf(output, "%s is not a duration: 30m, 2h, 7d, 1d12h, or forever\n", line->words[2]);
+		char *end;
+
+		games = strtol(line->words[2], &end, 10);
+		if (games < 1 || games > 1000 || end != line->words[2] + strlen(line->words[2]) - 1)
+		{
+			command_output_printf(output, "%s is not a number of games: 1g to 1000g\n", line->words[2]);
+			return FALSE;
+		}
+#ifdef HALO_SERVER
+		if (shared)
+		{
+			command_output_printf(output, "a ban for a number of games is this server's alone: sv_ban\n");
+			return FALSE;
+		}
+#endif
+	}
+	else if (line->count >= 3 && !command_line_duration(line->words[2], &duration))
+	{
+		command_output_printf(output, "%s is not a duration: 30m, 2h, 7d, 1d12h, 3g (games), or forever\n",
+			line->words[2]);
 		return FALSE;
 	}
 	if (!find_player(line->words[1], &player, output))
 		return FALSE;
 	machine_names(player.machine_index, names, sizeof(names));
 	note_target(names, line->count == 4 ? line->words[3] : NULL);
-	command_line_duration_text(duration, duration_text, sizeof(duration_text));
+	if (games)
+		snprintf(duration_text, sizeof(duration_text), "%ld game%s", games, games == 1 ? "" : "s");
+	else
+		command_line_duration_text(duration, duration_text, sizeof(duration_text));
 	/* (bans.txt's reason: by whom, how long, and why) */
-	snprintf(reason, sizeof(reason), "banned by %s%s%s%s%s", actor_display(), duration ? " for " : "",
-		duration ? duration_text : "", line->count == 4 ? ": " : "", line->count == 4 ? line->words[3] : "");
+	snprintf(reason, sizeof(reason), "banned by %s%s%s%s%s", actor_display(), duration || games ? " for " : "",
+		duration || games ? duration_text : "", line->count == 4 ? ": " : "", line->count == 4 ? line->words[3] : "");
 	if (duration)
 		until = (unsigned long)time(NULL) + (unsigned long)duration;
 #ifdef HALO_SERVER
@@ -1286,24 +1746,45 @@ static boolean command_ban(
 
 		if (server_ce_kick(player.machine_index, player.controller_index, &address))
 		{
-			network_distributed_ban_until(NONE, address, player.name, reason, until);
+			if (games)
+				network_distributed_ban_games(NONE, address, player.name, reason, games);
+			else
+				network_distributed_ban_until(NONE, address, player.name, reason, until);
 			platform_log("banned %s (Custom Edition, %s)", player.name, duration_text);
-			command_output_printf(output, "banned %s %s%s\n", player.name, duration ? "for " : "", duration_text);
+			command_output_printf(output, "banned %s %s%s\n", player.name, duration || games ? "for " : "",
+				duration_text);
+			if (shared)
+				shared_ban_told(server_shared_bans_ban_machine(NONE, address, player.name, reason, until, shared_id,
+					sizeof(shared_id)), shared_id, output);
 			return TRUE;
 		}
 	}
 #endif
 	server_moderation_notice(player.machine_index, TRUE, "Banned", line->count == 4 ? line->words[3] : duration_text);
 	hardware_id = network_game_server_machine_hardware_id(player.machine_index);
+#ifdef HALO_SERVER
+	/* (before the drop: the machine's hardware id and Delta proofs are its
+	own while it is in the game) */
+	if (shared && network_game_server_machine_address(player.machine_index))
+	{
+		shared_ban_told(server_shared_bans_ban_machine(player.machine_index,
+			network_game_server_machine_address(player.machine_index), names, reason, until, shared_id,
+			sizeof(shared_id)), shared_id, output);
+	}
+#endif
 	if (!network_game_server_drop_machine(player.machine_index, _rejection_code_blacklisted_machine))
 	{
 		command_output_printf(output, "%s cannot be banned: their machine has not joined\n", player.name);
 		return FALSE;
 	}
-	network_distributed_ban_until(player.machine_index, network_game_server_machine_address(player.machine_index),
-		names, reason, until);
+	if (games)
+		network_distributed_ban_games(player.machine_index, network_game_server_machine_address(player.machine_index),
+			names, reason, games);
+	else
+		network_distributed_ban_until(player.machine_index, network_game_server_machine_address(player.machine_index),
+			names, reason, until);
 	platform_log("banned %s (%s)", names, duration_text);
-	command_output_printf(output, "banned %s %s%s\n", names, duration ? "for " : "", duration_text);
+	command_output_printf(output, "banned %s %s%s\n", names, duration || games ? "for " : "", duration_text);
 	if (!hardware_id || !hardware_id[0])
 	{
 		command_output_printf(output, "(their machine told no hardware id: the ban is by its address alone)\n");
@@ -1350,6 +1831,15 @@ static boolean command_unban(
 			ban.ref, ban.list_name);
 		return TRUE;
 	}
+	/* (the shared bans file's, by G and its id's first digits: a lift line
+	in the file, for every server reading it) */
+	if (line->words[1][0] == 'G' || line->words[1][0] == 'g')
+	{
+		if (!server_shared_bans_unban(line->words[1], actor_display(), output))
+			return FALSE;
+		note_target(line->words[1], NULL);
+		return TRUE;
+	}
 #endif
 	if (!command_line_integer(line->words[1], 1, 1000000, &number))
 	{
@@ -1381,12 +1871,15 @@ static boolean command_banlist(
 	{
 		char when[32], hardware_id[40], players[96], reason[96], left[32];
 		unsigned long until;
+		long games;
 
 		if (!network_distributed_ban_entry(index, when, sizeof(when), hardware_id, sizeof(hardware_id), players,
 			sizeof(players), reason, sizeof(reason), &until))
 		{
 			break;
 		}
+		/* (a ban for a number of games: those left) */
+		games = network_distributed_ban_entry_games(index);
 		if (json)
 		{
 			command_output_printf(output, "%s{\"number\": %ld, \"when\": ", index ? ", " : "", index + 1);
@@ -1400,6 +1893,8 @@ static boolean command_banlist(
 			command_output_json_string(output, players);
 			command_output_printf(output, ", \"reason\": ");
 			command_output_json_string(output, reason);
+			if (games)
+				command_output_printf(output, ", \"games_left\": %ld", games);
 			if (!until)
 				command_output_printf(output, ", \"until\": null, \"seconds_left\": null}");
 			else
@@ -1407,7 +1902,9 @@ static boolean command_banlist(
 					until > now ? until - now : 0U);
 			continue;
 		}
-		if (!until)
+		if (games)
+			snprintf(left, sizeof(left), "%ld game%s", games, games == 1 ? "" : "s");
+		else if (!until)
 			snprintf(left, sizeof(left), "forever");
 		else if (until <= now)
 			snprintf(left, sizeof(left), "over");
@@ -1475,8 +1972,12 @@ static boolean command_banlist(
 				ban.source, left, ban.handles[0] ? ban.handles : "-", ban.reason[0] ? ban.reason : "-",
 				excepted ? "  excepted here" : "");
 		}
+		/* (the shared bans file's: G1a2b3c4d, ...) */
 		if (json)
-			command_output_printf(output, "], \"shared_count\": %ld}", shared);
+			command_output_printf(output, "], \"shared_count\": %ld, \"file\": [", shared);
+		server_shared_bans_list(json, output);
+		if (json)
+			command_output_printf(output, "}");
 		return TRUE;
 	}
 #else
@@ -1574,7 +2075,8 @@ static boolean command_ban_account(
 		until = (unsigned long)time(NULL) + (unsigned long)duration;
 	if (!network_distributed_ban_account(account, NULL, reason, until))
 	{
-		command_output_printf(output, "the ban could not be written to bans.txt\n");
+		command_output_printf(output, "the ban could not be written to bans.txt: check that the server can write to its "
+			"data folder (the log says more)\n");
 		return FALSE;
 	}
 	platform_log("banned account %.8s... (%s)", account, duration_text);
@@ -1612,6 +2114,27 @@ static boolean command_report_close(
 	{
 		command_output_printf(output, "%s is not a report's number (sv_reports)\n", line->words[1]);
 		return FALSE;
+	}
+	/* (sv_report_close, sv_report_dismiss and sv_report_reopen) */
+	if (!strcmp(line->words[0], "sv_report_reopen"))
+	{
+		if (!server_reports_reopen((unsigned int)number, actor_display()))
+		{
+			command_output_printf(output, "no closed report #%ld (sv_reports all)\n", number);
+			return FALSE;
+		}
+		command_output_printf(output, "report #%ld is open again\n", number);
+		return TRUE;
+	}
+	if (!strcmp(line->words[0], "sv_report_dismiss"))
+	{
+		if (!server_reports_dismiss((unsigned int)number, actor_display()))
+		{
+			command_output_printf(output, "no open report #%ld\n", number);
+			return FALSE;
+		}
+		command_output_printf(output, "report #%ld dismissed\n", number);
+		return TRUE;
 	}
 	if (!server_reports_close((unsigned int)number, actor_display()))
 	{
@@ -1917,33 +2440,32 @@ static boolean command_maps(
 {
 	static struct map_listing listing;
 	char pattern[288];
-	WIN32_FIND_DATAA data;
-	HANDLE find;
+	char file_name[260];
+	void *find;
 	long index;
 
 	(void)line;
 	listing.count = 0;
 	/* the Xbox's: the maps folder's multiplayer maps */
 	snprintf(pattern, sizeof(pattern), "%s*.map", cache_files_map_directory());
-	find = FindFirstFileA(pattern, &data);
-	if (find != INVALID_HANDLE_VALUE)
+	find = platform_find_open(pattern);
+	if (find)
 	{
-		do
+		while (platform_find_next(find, file_name, sizeof(file_name)))
 		{
 			char name[80], path[384];
-			size_t length = strlen(data.cFileName);
+			size_t length = strlen(file_name);
 
-			if (length <= 4 || length - 4 >= sizeof(name) || _stricmp(data.cFileName + length - 4, ".map"))
+			if (length <= 4 || length - 4 >= sizeof(name) || _stricmp(file_name + length - 4, ".map"))
 				continue;
-			snprintf(name, sizeof(name), "%.*s", (int)(length - 4), data.cFileName);
+			snprintf(name, sizeof(name), "%.*s", (int)(length - 4), file_name);
 			if (map_family_parse(name, NULL, 0) != _map_family_xbox || !command_line_map_name_valid(name))
 				continue;
-			snprintf(path, sizeof(path), "%s%s", cache_files_map_directory(), data.cFileName);
+			snprintf(path, sizeof(path), "%s%s", cache_files_map_directory(), file_name);
 			if (file_is_multiplayer_map(path))
 				map_listing_add(&listing, name);
 		}
-		while (FindNextFileA(find, &data));
-		CloseHandle(find);
+		platform_find_close(find);
 	}
 #ifdef HALO_CUSTOM_EDITION
 	{
@@ -2152,6 +2674,12 @@ static boolean command_welcome(
 	}
 #endif
 	text = !_stricmp(line->words[1], "off") ? "" : line->words[1];
+	/* (a donated server's welcome is its network's) */
+	if (server_matchmaking_donated())
+	{
+		command_output_printf(output, "a donated server's welcome is its network's line\n");
+		return FALSE;
+	}
 	/* (the environment's wins over the settings file: then until a restart) */
 	if (getenv("HALO_DEDICATED_WELCOME") && getenv("HALO_DEDICATED_WELCOME")[0])
 	{
@@ -2237,6 +2765,651 @@ static boolean command_unmute(
 	command_output_printf(output, "this build has no text chat\n");
 	return FALSE;
 #endif
+}
+
+/* ---------- OPs: players an admin trusts, each known by a code of their own
+(ops.txt in the data folder, a line of "<the code's SHA-256, hex><tab><name>"
+each: the codes themselves are kept nowhere). sv_op makes a code and tells it
+to the admin who asked, from the web page or the control API alone (the
+console's and the site's answers are logged); the player says "!op <code>"
+in the chat after joining, which no one else hears, and is an OP until they
+leave. An OP's chat runs a few commands with a moderator's role, and their
+lines show "[OP] " before the text. The server program's alone (HALO_SERVER:
+the game's own dedicated mode has no roles) */
+
+enum
+{
+	MAXIMUM_OPS = 64,
+	/* (a SHA-256 in hex) */
+	OP_CODE_HASH_SIZE = 2 * 32 + 1,
+	/* (of OP_CODE_LETTERS' 31: about 49 bits) */
+	OP_CODE_LENGTH = 10,
+	MAXIMUM_OP_LINES_PENDING = 8,
+	/* (after a wrong code, before the machine's next is heard) */
+	OP_REFUSED_SECONDS = 5,
+	OP_MACHINES = 128,
+};
+
+#define OPS_FILE "d:\\ops.txt"
+#define OPS_FILE_NEW "d:\\ops.txt.new"
+#define OP_CODE_LETTERS "abcdefghjkmnpqrstuvwxyz23456789"
+#define OP_COMMANDS_TEXT "You are an OP: !kick, !ban, !mute, !unmute"
+
+struct server_op
+{
+	char code_hash[OP_CODE_HASH_SIZE];
+	char name[16];
+};
+
+static struct
+{
+	struct server_op list[MAXIMUM_OPS];
+	long count;
+	boolean loaded;
+	/* each player slot's sign-in: the machine it was made on, and the code's
+	hash (empty: none) */
+	struct
+	{
+		long machine_index;
+		char code_hash[OP_CODE_HASH_SIZE];
+	} logins[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
+	/* after a wrong code, when (system_milliseconds), each machine's */
+	unsigned long refused_time[OP_MACHINES];
+	/* the OPs' commands heard, run on the next frame */
+	struct
+	{
+		long slot;
+		char name[32];
+		char line[COMMAND_LINE_MAXIMUM_LENGTH + 1];
+	} pending[MAXIMUM_OP_LINES_PENDING];
+	long pending_count;
+} server_ops;
+
+/* an OP's place in a list, by the hash of their code; NONE if not there (no
+hash is never an OP's) */
+static long op_find(
+	struct server_op const *ops,
+	long count,
+	char const *code_hash)
+{
+	long index;
+
+	if (!code_hash || !code_hash[0])
+		return NONE;
+	for (index = 0; index < count; index++)
+	{
+		if (!strcmp(ops[index].code_hash, code_hash))
+			return index;
+	}
+	return NONE;
+}
+
+/* an OP's place in a list, by name in either case; NONE if not there */
+static long op_find_name(
+	struct server_op const *ops,
+	long count,
+	char const *name)
+{
+	long index;
+
+	for (index = 0; name && name[0] && index < count; index++)
+	{
+		if (!csstrcasecmp(ops[index].name, name))
+			return index;
+	}
+	return NONE;
+}
+
+/* a line of ops.txt into an OP: FALSE if it is none (a hash of its exact
+length, then nothing or a tab and a name) */
+static boolean op_parse_line(
+	char const *line,
+	struct server_op *op)
+{
+	size_t length = strspn(line, "0123456789abcdef");
+
+	if (length != OP_CODE_HASH_SIZE - 1 || (line[length] && line[length] != '\t'))
+		return FALSE;
+	snprintf(op->code_hash, sizeof(op->code_hash), "%.*s", (int)length, line);
+	snprintf(op->name, sizeof(op->name), "%s", line[length] ? line + length + 1 : "");
+	return TRUE;
+}
+
+/* a new code, of OP_CODE_LENGTH of OP_CODE_LETTERS (none that looks like
+another), from random bytes; each letter from a byte below the largest
+multiple of the letters' count, so that none comes up more often */
+static void op_code_make(
+	char *code,
+	unsigned char const *(*next_byte)(void))
+{
+	long letters = (long)sizeof(OP_CODE_LETTERS) - 1;
+	long limit = 256 - 256 % letters;
+	long index;
+
+	for (index = 0; index < OP_CODE_LENGTH; index++)
+	{
+		unsigned char byte;
+
+		do
+			byte = *next_byte();
+		while (byte >= limit);
+		code[index] = OP_CODE_LETTERS[byte % letters];
+	}
+	code[OP_CODE_LENGTH] = 0;
+}
+
+/* a code's hash, as ops.txt keeps it: in lower case, spaces round it gone
+(it is said as typed); empty for what is no code */
+static void op_code_hash(
+	char const *code,
+	char *hash)
+{
+	char kept[OP_CODE_LENGTH + 1];
+	unsigned char digest[CONTENT_SHA256_SIZE];
+	long length = 0;
+	long index;
+
+	while (*code == ' ')
+		code++;
+	while (code[length] && code[length] != ' ' && length < OP_CODE_LENGTH)
+	{
+		kept[length] = (char)tolower((unsigned char)code[length]);
+		length++;
+	}
+	/* (a code of the wrong length, or more after it, is no code: no hash) */
+	if (length != OP_CODE_LENGTH || (code[length] && code[length] != ' '))
+	{
+		hash[0] = 0;
+		return;
+	}
+	for (index = length; code[index] == ' '; index++)
+	{
+	}
+	if (code[index])
+	{
+		hash[0] = 0;
+		return;
+	}
+	kept[length] = 0;
+	content_sha256(kept, (size_t)length, digest);
+	for (index = 0; index < 32; index++)
+		snprintf(hash + 2 * index, 3, "%02x", digest[index]);
+}
+
+/* whether a line is "!op", in either case, alone or with what follows it;
+the rest after it in code */
+static boolean op_login_line(
+	char const *text,
+	char const **code)
+{
+	if (tolower((unsigned char)text[0]) != '!' || tolower((unsigned char)text[1]) != 'o' ||
+		tolower((unsigned char)text[2]) != 'p' || (text[3] && text[3] != ' '))
+	{
+		return FALSE;
+	}
+	*code = text + 3;
+	return TRUE;
+}
+
+/* the server's command an OP's chat line asks for, into line: FALSE if the
+text is none of chat_words' (a word of its own, in either case: "!kicker"
+is not "!kick"). The rest of the text only ever follows the command's name */
+static boolean op_chat_line(
+	char const *text,
+	char *line,
+	long size)
+{
+	static struct
+	{
+		char const *word;
+		char const *command;
+	} const chat_words[] =
+	{
+		{ "!kick", "sv_kick" },
+		{ "!ban", "sv_ban" },
+		{ "!mute", "sv_mute" },
+		{ "!unmute", "sv_unmute" },
+	};
+	long index;
+
+	for (index = 0; index < (long)(sizeof(chat_words) / sizeof(chat_words[0])); index++)
+	{
+		char const *word = chat_words[index].word;
+		long length = 0;
+
+		while (word[length] && tolower((unsigned char)text[length]) == word[length])
+			length++;
+		if (!word[length] && (!text[length] || text[length] == ' '))
+		{
+			snprintf(line, (size_t)size, "%s%s", chat_words[index].command, text + length);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* whether a line claims to be an OP's: "[OP]" first, in either case (spaces
+before it too) */
+static boolean op_claimed(
+	char const *text,
+	long length)
+{
+	long start = 0;
+
+	while (start < length && text[start] == ' ')
+		start++;
+	return length - start >= 4 && text[start] == '[' && tolower((unsigned char)text[start + 1]) == 'o' &&
+		tolower((unsigned char)text[start + 2]) == 'p' && text[start + 3] == ']';
+}
+
+static void server_ops_load(
+	void)
+{
+	FILE *file;
+	char line[128];
+
+	if (server_ops.loaded)
+		return;
+	server_ops.loaded = TRUE;
+	server_ops.count = 0;
+	file = fopen(OPS_FILE, "r");
+	if (!file)
+		return;
+	while (server_ops.count < MAXIMUM_OPS && fgets(line, sizeof(line), file))
+	{
+		line[strcspn(line, "\r\n")] = 0;
+		if (op_parse_line(line, &server_ops.list[server_ops.count]))
+			server_ops.count++;
+	}
+	fclose(file);
+}
+
+/* ops.txt written whole into a new file, then put in place of the old: a
+save that fails leaves the old list as it was. The file is its owner's alone
+to read */
+static boolean server_ops_save(
+	void)
+{
+	FILE *file;
+	long index;
+	boolean ok;
+
+	remove(OPS_FILE_NEW);
+	file = fopen(OPS_FILE_NEW, "wb");
+	if (!file)
+		return FALSE;
+	/* (read by the account the server runs as alone, as its roles and bans
+	files are; on Windows a file's access is its folder's) */
+	posix_stream_owner_only(file);
+	ok = TRUE;
+	for (index = 0; index < server_ops.count; index++)
+	{
+		if (fprintf(file, "%s\t%s\n", server_ops.list[index].code_hash, server_ops.list[index].name) < 0)
+			ok = FALSE;
+	}
+	if (fflush(file) || ferror(file))
+		ok = FALSE;
+	if (fclose(file))
+		ok = FALSE;
+	if (ok && rename(OPS_FILE_NEW, OPS_FILE))
+	{
+#ifdef _WIN32
+		/* (Windows' rename does not replace a file) */
+		ok = !remove(OPS_FILE) && !rename(OPS_FILE_NEW, OPS_FILE);
+#else
+		ok = FALSE;
+#endif
+	}
+	if (!ok)
+		remove(OPS_FILE_NEW);
+	return ok;
+}
+
+/* the OP a player slot is signed in as, NONE if none */
+static long server_ops_slot_op(
+	long slot)
+{
+	if (!VALID_INDEX(slot, HALO_PORT_MAXIMUM_NETWORK_PLAYERS) || !server_ops.logins[slot].code_hash[0])
+		return NONE;
+	server_ops_load();
+	return op_find(server_ops.list, server_ops.count, server_ops.logins[slot].code_hash);
+}
+
+static void server_ops_login(
+	long slot,
+	long machine_index,
+	char const *code_hash)
+{
+	server_ops.logins[slot].machine_index = machine_index;
+	snprintf(server_ops.logins[slot].code_hash, OP_CODE_HASH_SIZE, "%s", code_hash);
+}
+
+static unsigned char const *op_random_byte(
+	void)
+{
+	static unsigned char byte;
+
+	posix_random_bytes(&byte, 1);
+	return &byte;
+}
+
+/* a notice to one machine's player (a Chupathingy game's server line, an
+OpenCE game's host notice) */
+static void op_notice(
+	long machine_index,
+	char const *text)
+{
+#ifdef HALO_GAME_BROWSER
+	(void)chat_host_notice((int)machine_index, text);
+#else
+	(void)machine_index;
+	(void)text;
+#endif
+}
+
+/* sv_op: a player made an OP, with a new code; or an OP given a new code,
+the old one no more. The code is said in the answer to the admin who asked,
+from the web page or the control API alone, whose answers no log keeps, and
+to no player: the admin gives it to them. The audit keeps that it was done,
+never the code */
+static boolean command_op(
+	struct command_line const *line,
+	boolean json,
+	struct command_output *output)
+{
+	struct server_player player;
+	struct server_op op;
+	char code[OP_CODE_LENGTH + 1];
+	long slot;
+	long found;
+	boolean again;
+
+	(void)json;
+#ifndef HALO_SERVER
+	(void)line;
+	command_output_printf(output, "sv_op: the server program's alone\n");
+	return FALSE;
+#else
+	if (!server_command_running.actor || (strcmp(server_command_running.actor->via, "web") &&
+		strcmp(server_command_running.actor->via, "api")))
+	{
+		command_output_printf(output, "sv_op: from the control panel or its API alone (a code said here would be "
+			"kept in the log)\n");
+		return FALSE;
+	}
+	if (!find_player(line->words[1], &player, output))
+		return FALSE;
+	slot = player.number - 1;
+	snprintf(op.name, sizeof(op.name), "%s", player.name);
+	note_target(op.name, NULL);
+	server_ops_load();
+	/* (the OP they signed in as, or one of their name: a new code for them) */
+	found = server_ops_slot_op(slot);
+	again = found != NONE;
+	if (!again)
+		found = op_find_name(server_ops.list, server_ops.count, op.name);
+	if (found == NONE && server_ops.count == MAXIMUM_OPS)
+	{
+		command_output_printf(output, "sv_op: %d OPs at most (sv_ops lists them)\n", MAXIMUM_OPS);
+		return FALSE;
+	}
+	op_code_make(code, op_random_byte);
+	op_code_hash(code, op.code_hash);
+	if (found == NONE)
+		found = server_ops.count++;
+	server_ops.list[found] = op;
+	if (!server_ops_save())
+	{
+		/* (the list as ops.txt still has it, the old code with it) */
+		server_ops.loaded = FALSE;
+		command_output_printf(output, "sv_op: could not write ops.txt\n");
+		return FALSE;
+	}
+	server_ops_login(slot, player.machine_index, op.code_hash);
+	platform_log("%s %s", op.name, again ? "has a new OP code" : "is an OP now");
+	if (!again)
+		op_notice(player.machine_index, OP_COMMANDS_TEXT);
+	/* (the code in the answer alone: the audit gets none of it) */
+	server_command_running.secret = TRUE;
+	command_output_printf(output, "%s %s. Their code is %s: they say !op %s in the chat after joining.\n", op.name,
+		again ? "has a new code, the old one no more" : "is an OP", code, code);
+	return TRUE;
+#endif
+}
+
+/* sv_deop: an OP by #number (sv_ops) or name in the list, else a player in
+the game by number or name */
+static boolean command_deop(
+	struct command_line const *line,
+	boolean json,
+	struct command_output *output)
+{
+	char name[sizeof(server_ops.list[0].name)];
+	long found = NONE;
+	long index;
+
+	(void)json;
+	server_ops_load();
+	if (line->words[1][0] == '#')
+	{
+		long number;
+
+		if (command_line_integer(line->words[1] + 1, 0, server_ops.count - 1, &number))
+			found = number;
+	}
+	else
+	{
+		found = op_find_name(server_ops.list, server_ops.count, line->words[1]);
+		if (found == NONE && hosting())
+		{
+			struct server_player player;
+			struct command_output quiet;
+			char quiet_text[256];
+
+			command_output_begin(&quiet, quiet_text, sizeof(quiet_text));
+			if (find_player(line->words[1], &player, &quiet))
+				found = server_ops_slot_op(player.number - 1);
+		}
+	}
+	if (found == NONE)
+	{
+		command_output_printf(output, "sv_deop: %s is not an OP (sv_ops lists them)\n", line->words[1]);
+		return FALSE;
+	}
+	snprintf(name, sizeof(name), "%s", server_ops.list[found].name);
+	note_target(name, NULL);
+	for (index = found; index + 1 < server_ops.count; index++)
+		server_ops.list[index] = server_ops.list[index + 1];
+	server_ops.count--;
+	if (!server_ops_save())
+	{
+		server_ops.loaded = FALSE;
+		command_output_printf(output, "sv_deop: could not write ops.txt\n");
+		return FALSE;
+	}
+	platform_log("%s is no OP now", name);
+	command_output_printf(output, "%s is no OP now\n", name);
+	return TRUE;
+}
+
+static boolean command_ops(
+	struct command_line const *line,
+	boolean json,
+	struct command_output *output)
+{
+	long index;
+	long slot;
+
+	(void)line;
+	(void)json;
+	server_ops_load();
+	if (!server_ops.count)
+		command_output_printf(output, "no OPs (sv_op <player> makes one)\n");
+	for (index = 0; index < server_ops.count; index++)
+	{
+		boolean playing = FALSE;
+
+		for (slot = 0; slot < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; slot++)
+		{
+			if (server_ops_slot_op(slot) == index)
+				playing = TRUE;
+		}
+		command_output_printf(output, "#%ld %s%s\n", index, server_ops.list[index].name,
+			playing ? " (signed in)" : "");
+	}
+	return TRUE;
+}
+
+/* "!op <code>" from a player slot: the right code signs them in until they
+leave; after a wrong one, the machine's next is not heard for
+OP_REFUSED_SECONDS. Never said, never logged (the code is in it) */
+static void server_ops_login_line(
+	long machine_index,
+	long slot,
+	char const *name,
+	char const *code)
+{
+	char hash[OP_CODE_HASH_SIZE];
+	unsigned long now = system_milliseconds();
+	long found;
+
+	if (!VALID_INDEX(machine_index, OP_MACHINES))
+		return;
+	if (server_ops.refused_time[machine_index] &&
+		now - server_ops.refused_time[machine_index] < OP_REFUSED_SECONDS * 1000UL)
+	{
+		op_notice(machine_index, "Wait a few seconds before saying a code again");
+		return;
+	}
+	server_ops_load();
+	op_code_hash(code, hash);
+	found = op_find(server_ops.list, server_ops.count, hash);
+	if (found == NONE)
+	{
+		server_ops.refused_time[machine_index] = now ? now : 1;
+		platform_log("%s said an OP code that is none", name);
+		op_notice(machine_index, "That is no OP code of this server's");
+		return;
+	}
+	server_ops_login(slot, machine_index, hash);
+	server_ops.refused_time[machine_index] = 0;
+	platform_log("%s is the OP %s", name, server_ops.list[found].name);
+	server_audit("chat", name, SERVER_ROLE_MODERATOR, "op_sign_in", server_ops.list[found].name, NULL, TRUE, NULL);
+	op_notice(machine_index, OP_COMMANDS_TEXT);
+}
+
+/* (chat.c, as the host hears a player's line, before anything else sees it:
+chat_set_op_check) what the line is to the OPs: CHAT_OP_LINE_TAKEN for
+"!op <code>" or an OP's command (said to nobody), CHAT_OP_LINE_TAGGED for an
+OP's other lines, CHAT_OP_LINE_REFUSED for a line that claims "[OP]" from
+someone who is none, else CHAT_OP_LINE_PLAIN */
+static int server_ops_chat_check(
+	int machine_index,
+	int slot,
+	char const *text,
+	int length)
+{
+	struct network_game_server *server = global_network_game_server_get();
+	struct network_game *game = server ? network_game_server_get_game(server) : NULL;
+	char copy[COMMAND_LINE_MAXIMUM_LENGTH + 1];
+	char name[32];
+	char line[COMMAND_LINE_MAXIMUM_LENGTH + 1];
+	char const *code;
+	long character;
+
+	if (!game || !VALID_INDEX(slot, HALO_PORT_MAXIMUM_NETWORK_PLAYERS) ||
+		!network_player_is_valid(&game->players[slot]) || game->players[slot].machine_index != machine_index)
+	{
+		return CHAT_OP_LINE_PLAIN;
+	}
+	snprintf(copy, sizeof(copy), "%.*s", length, text);
+	for (character = 0; character < (long)NUMBEROF(game->players[slot].name) && game->players[slot].name[character] &&
+		character < (long)sizeof(name) - 1; character++)
+	{
+		name[character] = player_name_character_ascii(game->players[slot].name[character]);
+	}
+	name[character] = 0;
+	if (op_login_line(copy, &code))
+	{
+		server_ops_login_line(machine_index, slot, name, code);
+		return CHAT_OP_LINE_TAKEN;
+	}
+#ifdef HALO_SERVER
+	/* (the chat votes: !kick from someone who is no OP starts a vote; an
+	OP's !kick stays their own command) */
+	if ((server_ops_slot_op(slot) == NONE || !op_chat_line(copy, line, sizeof(line))) &&
+		server_votes_chat_line(machine_index, slot, name, copy))
+	{
+		return CHAT_OP_LINE_TAKEN;
+	}
+#endif
+	if (op_chat_line(copy, line, sizeof(line)))
+	{
+		/* (the OP's own: not another player's on their machine) */
+		if (server_ops_slot_op(slot) == NONE)
+		{
+			op_notice(machine_index, "That command is for this server's OPs");
+			return CHAT_OP_LINE_TAKEN;
+		}
+		if (server_ops.pending_count == MAXIMUM_OP_LINES_PENDING)
+		{
+			op_notice(machine_index, "Too many commands at once: say it again");
+			return CHAT_OP_LINE_TAKEN;
+		}
+		server_ops.pending[server_ops.pending_count].slot = slot;
+		snprintf(server_ops.pending[server_ops.pending_count].name, sizeof(server_ops.pending[0].name), "%s", name);
+		snprintf(server_ops.pending[server_ops.pending_count].line, sizeof(server_ops.pending[0].line), "%s", line);
+		server_ops.pending_count++;
+		return CHAT_OP_LINE_TAKEN;
+	}
+	if (server_ops_slot_op(slot) != NONE)
+		return CHAT_OP_LINE_TAGGED;
+	return op_claimed(copy, (long)strlen(copy)) ? CHAT_OP_LINE_REFUSED : CHAT_OP_LINE_PLAIN;
+}
+
+/* each frame: the sign-ins of players who left forgotten (one who left and
+another in their slot is not them), and the OPs' commands heard run with a
+moderator's role, the answer told to the OP who asked */
+static void server_ops_update(
+	void)
+{
+	struct network_game_server *server = global_network_game_server_get();
+	struct network_game *game = server ? network_game_server_get_game(server) : NULL;
+	long index;
+	long pending_count = server_ops.pending_count;
+
+	for (index = 0; index < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; index++)
+	{
+		if (server_ops.logins[index].code_hash[0] && (!game || !network_player_is_valid(&game->players[index]) ||
+			game->players[index].machine_index != server_ops.logins[index].machine_index))
+		{
+			server_ops.logins[index].code_hash[0] = 0;
+		}
+	}
+	for (index = 0; index < pending_count; index++)
+	{
+		long slot = server_ops.pending[index].slot;
+		long machine_index = server_ops.logins[slot].machine_index;
+		char who[64];
+		char result[512];
+		boolean ok;
+
+		/* (still in the game, and still an OP) */
+		if (server_ops_slot_op(slot) == NONE)
+			continue;
+		snprintf(who, sizeof(who), "%s (OP)", server_ops.pending[index].name);
+#ifdef HALO_SERVER
+		ok = server_commands_run_as(server_ops.pending[index].line, "chat", who, SERVER_ROLE_MODERATOR,
+			server_role_permissions(SERVER_ROLE_MODERATOR), result, sizeof(result));
+#else
+		ok = FALSE;
+		snprintf(result, sizeof(result), "OPs need the server program");
+#endif
+		result[strcspn(result, "\n")] = 0;
+		if (server_ops_slot_op(slot) != NONE)
+			op_notice(machine_index, result[0] ? result : ok ? "Done" : "That did not work");
+	}
+	server_ops.pending_count = 0;
 }
 
 /* an admin's move of a player to a team (team_change.c's team_change_move:
@@ -2485,6 +3658,18 @@ static boolean execute(
 	}
 	if (!line.count)
 		return TRUE;
+#if defined(HALO_LUA) && defined(HALO_SERVER)
+	/* the server's Lua scripts' EVENT_COMMAND (port/linux/game/lua_sapp.c),
+	which may block it: every command but their own and the control panel's
+	reads */
+	if (strcmp(actor->via, "lua") && !json &&
+		!lua_sapp_command_event(text, !strcmp(actor->via, "console") || !strcmp(actor->via, "startup") ?
+			LUA_SAPP_FROM_CONSOLE : LUA_SAPP_FROM_RCON, 0))
+	{
+		command_output_printf(output, "a script blocked it\n");
+		return FALSE;
+	}
+#endif
 	for (index = 0; index < (long)NUMBEROF(server_commands); index++)
 	{
 		struct server_command const *command = &server_commands[index];
@@ -2494,8 +3679,11 @@ static boolean execute(
 		needed = server_command_permission(text, &changes);
 		if (needed && !(actor->permissions & needed))
 		{
-			command_output_printf(output, "%s needs the %s permission, which %s does not have\n", line.words[0],
-				permission_name(needed), actor->name[0] ? actor->name : actor->via);
+			command_output_printf(output, "%s needs the %s permission, which %s does not have. %s\n",
+				line.words[0], permission_name(needed), actor->name[0] ? actor->name : actor->via,
+				!strcmp(permission_name(needed), "console") ?
+				"Type it on the server's own console instead." :
+				"Someone with a higher role can do it, or give you one (sv_mod_add).");
 			if (changes)
 			{
 				server_audit(actor->via, actor->name, actor->role, line.words[0], NULL, "refused: no permission",
@@ -2505,12 +3693,13 @@ static boolean execute(
 		}
 		if (line.count < command->minimum_words || line.count > command->maximum_words)
 		{
-			command_output_printf(output, "usage: %s\n", command->usage);
+			command_output_printf(output, "usage: %s (help %s says more)\n", command->usage, command->name);
 			return FALSE;
 		}
 		if (command->needs_game && !hosting())
 		{
-			command_output_printf(output, "the server is not hosting a game yet\n");
+			command_output_printf(output, "the server is not hosting a game yet: try again once its map has loaded "
+				"(sv_status says what it is doing)\n");
 			return FALSE;
 		}
 		/* (the console's and the startup commands' are the owner's own, and
@@ -2533,19 +3722,59 @@ static boolean execute(
 		server_command_running.actor = actor;
 		server_command_running.target[0] = 0;
 		server_command_running.reason[0] = 0;
+		server_command_running.secret = FALSE;
 		ok = command->execute(&line, json, output);
 		if (changes)
 		{
 			server_audit(actor->via, actor->name, actor->role, line.words[0], server_command_running.target[0] ?
 				server_command_running.target : NULL, server_command_running.reason[0] ?
-				server_command_running.reason : NULL, ok, output->text);
+				server_command_running.reason : NULL, ok, server_command_running.secret ? NULL : output->text);
 		}
+		server_command_running.secret = FALSE;
 		server_command_running.actor = NULL;
 		return ok;
 	}
+#if defined(HALO_LUA) && defined(HALO_SERVER)
+	/* SAPP's commands, for the scripts (lua_load, lua_unload, k, st, ...:
+	port/linux/game/lua_sapp.c), an admin's or the console's */
+	if (!strcmp(actor->via, "console") || !strcmp(actor->via, "startup") || !strcmp(actor->via, "lua") ||
+		(actor->permissions & SERVER_PERMISSION_SETTINGS))
+	{
+		static char sapp_output[2048];
+		int result = lua_sapp_command(text, 0, sapp_output, (long)sizeof(sapp_output));
+
+		if (result != LUA_SAPP_COMMAND_NOT_OURS)
+		{
+			command_output_printf(output, "%s", sapp_output);
+			return result == LUA_SAPP_COMMAND_DONE;
+		}
+	}
+#endif
 	command_output_printf(output, "no command %s (help lists them)\n", line.words[0]);
 	return FALSE;
 }
+
+#if defined(HALO_LUA) && defined(HALO_SERVER)
+/* (lua_sapp.c's) a command a server Lua script runs (execute_command), as
+the server's owner: its output in result */
+boolean server_commands_execute_lua(
+	char const *text,
+	char *result,
+	long result_size)
+{
+	static struct command_actor const lua_actor = { "lua", "script", SERVER_ROLE_OWNER, SERVER_PERMISSION_ALL };
+	static char lua_output[OUTPUT_SIZE];
+	struct command_output output;
+	struct command_actor const *was = server_command_running.actor;
+	boolean ok;
+
+	command_output_begin(&output, lua_output, sizeof(lua_output));
+	ok = execute(text, FALSE, &output, &lua_actor);
+	server_command_running.actor = was;
+	snprintf(result, (size_t)result_size, "%s", lua_output);
+	return ok;
+}
+#endif
 
 /* ---------- the running command's */
 
@@ -2925,7 +4154,8 @@ a moderator key; never an address or a hardware id */
 static void link_status(
 	void)
 {
-	static char text[16 * 1024];
+	/* (at most the link's status: control_link.c's STATUS_SIZE) */
+	static char text[24 * 1024];
 	static struct server_player players[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 	struct command_output output;
 	struct network_game_server *server = global_network_game_server_get();
@@ -2971,7 +4201,7 @@ static void link_status(
 	command_output_printf(&output, "]");
 	/* (a matchmaking server's state: server_matchmaking.c) */
 	{
-		static char match[10 * 1024];
+		static char match[18 * 1024];
 
 		if (server_matchmaking_status_json(match, sizeof(match)) > 0)
 			command_output_printf(&output, ", %s", match);
@@ -3077,21 +4307,259 @@ static void names_update(
 		}
 		if (server_names_globals.slots[index].kick_time && (long)(now - server_names_globals.slots[index].kick_time) >= 0)
 		{
-			char target[32];
+			char target[96];
+			char kicked_names[64];
 			boolean ok;
 
+			/* (the private audit file names them: who was kicked, for a
+			moderator to find again) */
+			machine_names(network_player->machine_index, kicked_names, sizeof(kicked_names));
 			server_moderation_notice(network_player->machine_index, TRUE, "Kicked", NAMES_MESSAGE);
 			ok = network_game_server_drop_machine(network_player->machine_index, _rejection_code_game_is_closed);
 			/* (a machine that has not joined yet: tried again in a second) */
 			server_names_globals.slots[index].kick_time = ok ? 0 : now + 1000;
 			if (ok)
 			{
-				snprintf(target, sizeof(target), "player %ld", index + 1);
+				snprintf(target, sizeof(target), "player %ld (%s)", index + 1, kicked_names);
 				server_audit("server", "name filter", SERVER_ROLE_OWNER, "sv_kick", target, "blocked name", TRUE, NULL);
 				error(_error_silent, "dedicated: kicked player %ld: blocked name", index + 1);
 			}
 		}
 	}
+}
+
+/* ---------- reserved names */
+
+#define RESERVED_NAMES_FILE "reserved_names.txt"
+#define RESERVED_NAMES_MESSAGE "That name is kept for the server and its bots. Pick another and rejoin."
+
+/* the names the Red vs Blue bots module plays (rvb-server's cast): kept on
+a server built with the bots, so no one passes for one of them */
+static char const *const reserved_bot_names[] =
+{
+	"Sarge", "Grif", "Simmons", "Donut", "Church", "Tucker", "Caboose", "Tex", "Lopez", "Doc", "Sister",
+	"Washington", "Carolina", "Meta", "York", "N. Dakota", "S. Dakota", "Wyoming", "Sheila",
+};
+
+/* reserved_names.txt (in the data folder) read again: a name a line, "#"
+a comment; no file, no names of its own */
+static void reserved_names_load(
+	void)
+{
+	static char text[RESERVED_NAMES_FILE_SIZE + 1];
+	FILE *file = fopen("d:\\" RESERVED_NAMES_FILE, "rb");
+	size_t length;
+	char *line;
+
+	server_reserved_names.loaded = TRUE;
+	server_reserved_names.count = 0;
+	if (!file)
+		return;
+	length = fread(text, 1, RESERVED_NAMES_FILE_SIZE, file);
+	fclose(file);
+	text[length] = 0;
+	for (line = strtok(text, "\r\n"); line && server_reserved_names.count < RESERVED_NAMES_KEPT;
+		line = strtok(NULL, "\r\n"))
+	{
+		while (*line == ' ' || *line == '\t')
+			line++;
+		if (!*line || *line == '#')
+			continue;
+		snprintf(server_reserved_names.names[server_reserved_names.count++], sizeof(server_reserved_names.names[0]),
+			"%s", line);
+	}
+	error(_error_silent, "dedicated: %d reserved names from %s", server_reserved_names.count, RESERVED_NAMES_FILE);
+}
+
+/* why a name passes for the server's (for the log), or NULL: BOT or SERVER
+a word of it, a bot's (one of this game's, or the bots module's cast), the
+server's own name, or reserved_names.txt's; a whole name matches as a
+bans.txt name rule does (server_names_rule_matches: case, spaces and
+look-alikes aside) */
+static char const *reserved_name_reason(
+	unsigned int const *name,
+	long length,
+	long machine_index,
+	struct network_game const *game)
+{
+	struct dedicated_status status;
+	long index;
+
+	if (server_names_has_word(name, (int)length, "bot") || server_names_has_word(name, (int)length, "bots"))
+		return "bot word";
+	if (server_names_has_word(name, (int)length, "server"))
+		return "server word";
+	dedicated_server_get_status(&status);
+	if (status.name[0] && server_names_rule_matches(status.name, name, (int)length))
+		return "the server's name";
+	if (SERVER_BOTS_ELSE(1, 0))
+	{
+		for (index = 0; index < (long)NUMBEROF(reserved_bot_names); index++)
+		{
+			if (server_names_rule_matches(reserved_bot_names[index], name, (int)length))
+				return "a bot's name";
+		}
+	}
+	/* (a bot of this game's, by whatever module: its name as it plays) */
+	for (index = 0; index < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; index++)
+	{
+		struct network_player const *other = &game->players[index];
+		char text[64];
+		long character;
+
+		if (!network_player_is_valid(other) || other->machine_index == machine_index ||
+			!SERVER_BOTS_ELSE(server_bots_machine_is_bot(other->machine_index), 0))
+		{
+			continue;
+		}
+		for (character = 0; character < (long)NUMBEROF(other->name) && character < (long)sizeof(text) - 1 &&
+			other->name[character]; character++)
+		{
+			text[character] = other->name[character] < 0x80 ? (char)other->name[character] : '?';
+		}
+		text[character] = 0;
+		if (text[0] && server_names_rule_matches(text, name, (int)length))
+			return "a bot's name";
+	}
+	if (!server_reserved_names.loaded)
+		reserved_names_load();
+	for (index = 0; index < server_reserved_names.count; index++)
+	{
+		if (server_names_rule_matches(server_reserved_names.names[index], name, (int)length))
+			return RESERVED_NAMES_FILE;
+	}
+	return NULL;
+}
+
+static boolean reserved_name_tell(
+	struct network_player const *network_player)
+{
+	char line[128];
+
+	snprintf(line, sizeof(line), "Server warning: %s", RESERVED_NAMES_MESSAGE);
+#ifdef HALO_SERVER
+	if (server_ce_player(network_player->machine_index, network_player->controller_index, NULL))
+		return server_ce_tell(network_player->machine_index, network_player->controller_index, line);
+#endif
+	if (server_moderation_notice(network_player->machine_index, TRUE, NULL, RESERVED_NAMES_MESSAGE))
+		return TRUE;
+#ifdef HALO_GAME_BROWSER
+	return chat_host_notice((int)network_player->machine_index, line) != 0;
+#else
+	return FALSE;
+#endif
+}
+
+/* the players' names looked at against the reserved names (a player who
+joined, or whose name changed), unless the setting is off: one whose name
+passes for the server's is told why and kicked a few seconds on, as the
+name filter kicks (never a bot of the server's own). The log names the
+slot and the rule; the private audit file names the player */
+static void reserved_names_update(
+	void)
+{
+	struct network_game_server *server = global_network_game_server_get();
+	struct network_game *game = server ? network_game_server_get_game(server) : NULL;
+	unsigned long now = system_milliseconds();
+	long index;
+
+	if (now - server_reserved_names.check_time < NAMES_CHECK_MILLISECONDS && server_reserved_names.check_time)
+		return;
+	server_reserved_names.check_time = now;
+	if (server_reserved_names.off || !game)
+	{
+		csmemset(server_reserved_names.slots, 0, sizeof(server_reserved_names.slots));
+		return;
+	}
+	for (index = 0; index < HALO_PORT_MAXIMUM_NETWORK_PLAYERS; index++)
+	{
+		struct network_player *network_player = &game->players[index];
+		unsigned int name[32];
+		long length;
+		boolean same;
+
+		if (!network_player_is_valid(network_player) ||
+			SERVER_BOTS_ELSE(server_bots_machine_is_bot(network_player->machine_index), 0) ||
+			network_game_server_port_machine_is_virtual(network_player->machine_index))
+		{
+			server_reserved_names.slots[index].checked = FALSE;
+			server_reserved_names.slots[index].kick_time = 0;
+			continue;
+		}
+		for (length = 0; length < (long)NUMBEROF(network_player->name) && length < (long)NUMBEROF(name) &&
+			network_player->name[length]; length++)
+		{
+			name[length] = (unsigned short)network_player->name[length];
+		}
+		same = server_reserved_names.slots[index].checked &&
+			server_reserved_names.slots[index].machine_index == network_player->machine_index &&
+			server_reserved_names.slots[index].name_length == length &&
+			!memcmp(server_reserved_names.slots[index].name, name, (size_t)length * sizeof(name[0]));
+		if (!same)
+		{
+			char const *reason = reserved_name_reason(name, length, network_player->machine_index, game);
+
+			server_reserved_names.slots[index].checked = TRUE;
+			server_reserved_names.slots[index].machine_index = network_player->machine_index;
+			server_reserved_names.slots[index].name_length = length;
+			csmemcpy(server_reserved_names.slots[index].name, name, (size_t)length * sizeof(name[0]));
+			server_reserved_names.slots[index].kick_time = 0;
+			if (reason)
+			{
+				/* (told as the conduct limits tell: a Custom Edition player in
+				their chat by their own client, a Chupathingy game's notice, an
+				OpenCE game's chat; a game told nothing is kicked at once) */
+				boolean shown = reserved_name_tell(network_player);
+
+				error(_error_silent, "dedicated: player %ld has a reserved name (%s): warned, kicked in %d seconds",
+					index + 1, reason, shown ? (int)(NAMES_KICK_DELAY_MILLISECONDS / 1000) : 0);
+				server_reserved_names.slots[index].kick_time = shown ? now + NAMES_KICK_DELAY_MILLISECONDS : now;
+				if (!server_reserved_names.slots[index].kick_time)
+					server_reserved_names.slots[index].kick_time = 1;
+			}
+		}
+		if (server_reserved_names.slots[index].kick_time &&
+			(long)(now - server_reserved_names.slots[index].kick_time) >= 0)
+		{
+			char target[96];
+			char kicked_names[64];
+			boolean ok;
+
+			machine_names(network_player->machine_index, kicked_names, sizeof(kicked_names));
+			server_moderation_notice(network_player->machine_index, TRUE, "Kicked", RESERVED_NAMES_MESSAGE);
+#ifdef HALO_SERVER
+			/* (a Custom Edition player: their client alone, never the server
+			machine whose player they are) */
+			if (server_ce_kick(network_player->machine_index, network_player->controller_index, NULL))
+				ok = TRUE;
+			else
+#endif
+			ok = network_game_server_drop_machine(network_player->machine_index, _rejection_code_game_is_closed);
+			server_reserved_names.slots[index].kick_time = ok ? 0 : now + 1000;
+			if (ok)
+			{
+				snprintf(target, sizeof(target), "player %ld (%s)", index + 1, kicked_names);
+				server_audit("server", "reserved names", SERVER_ROLE_OWNER, "sv_kick", target, "reserved name", TRUE,
+					NULL);
+				error(_error_silent, "dedicated: kicked player %ld: reserved name", index + 1);
+			}
+		}
+	}
+}
+
+void server_commands_set_reserved_names(
+	boolean on)
+{
+	server_reserved_names.off = !on;
+	/* (the file read again as it is turned on: an edited file is taken) */
+	if (on)
+		reserved_names_load();
+}
+
+boolean server_commands_reserved_names(
+	void)
+{
+	return !server_reserved_names.off;
 }
 
 /* the players' names looked at against bans.txt's name rules (name=; a
@@ -3125,6 +4593,7 @@ static void name_bans_update(
 		long length;
 		boolean same;
 		boolean retry;
+		boolean shared;
 
 		if (!network_player_is_valid(network_player))
 		{
@@ -3149,8 +4618,17 @@ static void name_bans_update(
 		server_name_bans_globals.slots[index].name_length = length;
 		csmemcpy(server_name_bans_globals.slots[index].name, name, (size_t)length * sizeof(name[0]));
 		server_name_bans_globals.slots[index].ban_waiting = FALSE;
+		shared = FALSE;
 		if (!network_distributed_name_banned(name, (int)length, rule, sizeof(rule)))
-			continue;
+		{
+#ifdef HALO_SERVER
+			/* (the shared bans file's name rules: the machine banned in it,
+			for every server reading it) */
+			shared = server_shared_bans_name_banned(name, (int)length, rule, sizeof(rule));
+#endif
+			if (!shared)
+				continue;
+		}
 		{
 			static struct server_player players[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 			struct server_player const *player = NULL;
@@ -3159,7 +4637,7 @@ static void name_bans_update(
 			char names[96];
 			char reason[160];
 			char comment[256];
-			char target[32];
+			char target[96];
 			char when[32] = "";
 			time_t clock = time(NULL);
 			struct tm *local = localtime(&clock);
@@ -3174,10 +4652,10 @@ static void name_bans_update(
 			if (local)
 				strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", local);
 			machine_names(player->machine_index, names, sizeof(names));
-			snprintf(reason, sizeof(reason), "banned by the server: name rule %s", rule);
-			snprintf(comment, sizeof(comment), "%s name rule name=%s matched \"%s\": their machine is banned on the "
-				"next line", when, rule, player->name);
-			snprintf(target, sizeof(target), "player %ld", index + 1);
+			snprintf(reason, sizeof(reason), "banned by the server: %sname rule %s", shared ? "shared " : "", rule);
+			snprintf(comment, sizeof(comment), "%s %sname rule name=%s matched \"%s\": their machine is banned on the "
+				"next line", when, shared ? "shared bans file's " : "", rule, player->name);
+			snprintf(target, sizeof(target), "player %ld (%s)", index + 1, player->name);
 #ifdef HALO_SERVER
 			/* (a Custom Edition player: by their address, which their next
 			join is checked against, as sv_ban bans them) */
@@ -3188,7 +4666,10 @@ static void name_bans_update(
 				{
 					network_distributed_ban_comment(comment);
 					network_distributed_ban_until(NONE, address, player->name, reason, 0);
-					server_audit("server", "name rule", SERVER_ROLE_OWNER, "sv_ban", target, reason, TRUE, NULL);
+					if (shared)
+						server_shared_bans_ban_machine(NONE, address, player->name, reason, 0, NULL, 0);
+					server_audit("server", "name rule", SERVER_ROLE_OWNER, shared ? "sv_ban_shared" : "sv_ban", target,
+						reason, TRUE, NULL);
 					platform_log("banned %s (Custom Edition, a bans.txt name rule)", player->name);
 					continue;
 				}
@@ -3197,6 +4678,15 @@ static void name_bans_update(
 			/* (told once, not each time a drop is tried again) */
 			if (!retry)
 				server_moderation_notice(player->machine_index, TRUE, "Banned", "forever");
+#ifdef HALO_SERVER
+			/* (before the drop, while the machine's proofs are its own; once,
+			the machine's address told: it has joined) */
+			if (shared && network_game_server_machine_address(player->machine_index))
+			{
+				server_shared_bans_ban_machine(player->machine_index,
+					network_game_server_machine_address(player->machine_index), names, reason, 0, NULL, 0);
+			}
+#endif
 			if (!network_game_server_drop_machine(player->machine_index, _rejection_code_blacklisted_machine))
 			{
 				/* (a machine that has not joined yet: tried again) */
@@ -3206,8 +4696,9 @@ static void name_bans_update(
 			network_distributed_ban_comment(comment);
 			network_distributed_ban_until(player->machine_index,
 				network_game_server_machine_address(player->machine_index), names, reason, 0);
-			server_audit("server", "name rule", SERVER_ROLE_OWNER, "sv_ban", target, reason, TRUE, NULL);
-			platform_log("banned %s (a bans.txt name rule)", names);
+			server_audit("server", "name rule", SERVER_ROLE_OWNER, shared ? "sv_ban_shared" : "sv_ban", target, reason,
+				TRUE, NULL);
+			platform_log("banned %s (a %s name rule)", names, shared ? "shared bans file" : "bans.txt");
 		}
 	}
 }
@@ -3286,13 +4777,30 @@ void server_commands_update(
 #endif
 	}
 	server_moderation_update();
+#ifdef HALO_SERVER
+	/* the OPs (sv_op): their sign-ins and chat commands */
+	chat_set_op_check(server_ops_chat_check);
+#else
+	(void)server_ops_chat_check;
+#endif
+	server_ops_update();
+	/* the server's Lua scripts (port/linux/game/lua_sapp.c): sapp/init.txt,
+	timers, joins and leaves */
+	lua_sapp_update();
 	names_update();
+	reserved_names_update();
 	name_bans_update();
 	steam_update();
 	server_conduct_update();
 #ifdef HALO_SERVER
+	/* the combat log (server_combat.h): aim, minutes, flags' actions */
+	server_combat_update();
+	/* the chat votes (server_votes.h) */
+	server_votes_update();
 	server_gamespy_update();
 	server_ce_update();
+	server_identity_update();
+	server_delta_only_update();
 #endif
 #ifdef HALO_SERVER
 	/* the console's and the control API's, as they came */

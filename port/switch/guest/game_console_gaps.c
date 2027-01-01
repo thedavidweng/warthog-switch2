@@ -405,3 +405,18 @@ delta_services: browser.c's list thread asks it each round) */
 void delta_adapter_game_files_poll(void)
 {
 }
+
+/* (port/linux/src/delta_services/delta_content.c, also left out with
+delta_services: halo2_mode.c asks it for a join-refusal line) */
+int delta_content_refusal(int title, int verdict, unsigned long host, unsigned long mine, const char *map_title,
+	char *text, int size)
+{
+	(void)title;
+	(void)verdict;
+	(void)host;
+	(void)mine;
+	(void)map_title;
+	if (text && size > 0)
+		text[0] = '\0';
+	return 0;
+}

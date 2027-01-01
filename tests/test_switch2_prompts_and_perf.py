@@ -44,7 +44,7 @@ class Switch2PromptsAndPerfTests(unittest.TestCase):
         self.assertIn("-DHALO_CONSOLE_NO_DEBUG_ASSERTS", ninja_text)
         self.assertIn("-DHALO_CONSOLE_KEEP_ASSERTS", ninja_text)
         self.assertIn("ui_fonts.c", ninja_text)
-        self.assertIn("port/linux/host/server_commands", ninja_text)
+        self.assertIn("port/common/server/host/server_commands", ninja_text)
 
     def test_switch2_build_uses_o2_optimization(self):
         build_py = (ROOT / "port/switch2/build.py").read_text(encoding="utf-8")
@@ -59,11 +59,11 @@ class Switch2PromptsAndPerfTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "prompt_check.c"
             exe = Path(tmp) / "prompt_check"
-            xinput_path = ROOT / "port/switch2/overrides/port/linux/src/xinput_sdl.c"
+            xinput_path = ROOT / "port/switch2/overrides/port/common/input/host/xinput_sdl.c"
             if not xinput_path.is_file():
-                xinput_path = ROOT / "port/switch/overrides/port/linux/src/xinput_sdl.c"
+                xinput_path = ROOT / "port/switch/overrides/port/common/input/host/xinput_sdl.c"
             if not xinput_path.is_file():
-                xinput_path = ROOT / "chupathingyce/port/linux/src/xinput_sdl.c"
+                xinput_path = ROOT / "chupathingyce/port/common/input/host/xinput_sdl.c"
             xinput_lines = xinput_path.read_text(encoding="utf-8").splitlines()
             start = next(i for i, l in enumerate(xinput_lines) if "static int last_input_scheme" in l)
             end = next(i for i, l in enumerate(xinput_lines[start:], start) if l.startswith("static void mouse_poll"))
@@ -771,7 +771,7 @@ int main(void) {
         self.assertIn("nx2DisplayReapply();", swapchain_fn)
         sdl2_src = (ROOT / "port/switch/host/host_sdl2.c").read_text(encoding="utf-8")
         self.assertIn("nx2DisplayApply(interval);", sdl2_src)
-        xinput_src = (ROOT / "port/switch2/overrides/port/linux/src/xinput_sdl.c").read_text(encoding="utf-8")
+        xinput_src = (ROOT / "port/switch2/overrides/port/common/input/host/xinput_sdl.c").read_text(encoding="utf-8")
         self.assertIn("!platform_mouse_is_nmouse()", xinput_src)
 
 

@@ -92,10 +92,10 @@ checklist.
 records, with full commit hashes:
 
 - `upstream` — `ChupathingyCE/warthog-switch` at
-  `f9c03cd25bbb89dab986fc36e633177b933b03b9` (its main after `build-7`,
+  `be01c60c6f3dc2fa6d5839d86222e3e2946ee5c1` (its main after `build-7`,
   `0.9.1a`), GPL-3.0-or-later.
 - `submodules.chupathingyce` — the engine, pinned at
-  `ca96c4478f9a0cfdd8629bb8045a640d60b7728f` (its main after v0.9.1a),
+  `a2010d3263cec19f5c69e2a6875fb2f82185fc86` (its main after v0.9.1a),
   GPL-3.0-or-later.
 - `dependencies` — the ouncebrew components the build consumes:
   `ounce-devkit`, `libounce`, `kaihen`, `drako3d` (the production renderer),

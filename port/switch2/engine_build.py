@@ -73,7 +73,7 @@ def engine_objects(n, port, build, code_flags, includes, sln=None):
     console, browser = _console_flags(sln)
     rewritten = build / "lp64"
     override = port.root / "overrides"
-    roots = ("source", "port/linux/game", "port/linux/src", "port/linux/include",
+    roots = ("source", "port/common", "port/linux/game", "port/linux/src", "port/linux/include",
              "port/include", "port/third_party/kcp", "port/third_party/tomlc17",
              "port/linux/host", "server/src")
     n.rule("switch2_lp64", command="$python tools/switch2_lp64_rewrite.py --output $out $in",
@@ -157,7 +157,7 @@ def engine_objects(n, port, build, code_flags, includes, sln=None):
     ]
     excluded = set(config["lp64"]["exclude"])
     units = list(port.game_units(sln, config)) if sln is not None else [(s, []) for s in port.game_sources(config)]
-    units.extend((s, []) for s in sorted((game / "port/linux/game").glob("*.c")))
+    units.extend((s, []) for s in port.console_units("port-game"))
     if getattr(sln, "game_browser", False):
         units.extend((s, []) for s in _director_sources(game))
     objects = []
@@ -232,9 +232,10 @@ def platform_objects(n, port, build, code_flags, includes, release, version, sln
     posix = {"posix_files.c", "posix_threads.c", "posix_time.c", "posix_browser.c", "posix_upnp.c", "posix_ui_font.c"}
     # Use the port's version for the in-game build identity as well as hbmenu.
     version_flags = updater_defines(release) + f' -UHALO_VERSION -DHALO_VERSION=\\"{version}\\"'
-    for source in sorted(src.glob("*.c")):
+    modules = port.manifest()
+    for source in port.console_units("platform"):
         name = source.name
-        if name in excluded or (name.startswith("posix_") and name not in posix):
+        if name in excluded or (modules.has(source, "host-abi") and name not in posix):
             continue
         if name in posix:
             extra = tls + " -D__ANDROID__=1" if name == "posix_browser.c" else upnp if name == "posix_upnp.c" else \
@@ -252,7 +253,7 @@ def platform_objects(n, port, build, code_flags, includes, release, version, sln
                 implicit=["tools/switch2_lp64_rewrite.py", game / "tools/lp64_rewrite.py"])
         guest_headers.append(output)
     for name in ("d3d8_dk.c", "dk_shaders.c", "nv2a_psh_dk.c", "nv2a_vsh_dk.c",
-                 "ui_overlay_dk.c", "xbox_textures_dk.c", "guest_sdl_switch.c"):
+                 "ui_overlay_dk.c", "xbox_textures_dk.c", "guest_sdl_switch.c", "game_console_gaps.c"):
         generated = rewritten / "switch_guest" / name
         n.build(generated, "switch2_lp64", guest / name,
                 implicit=["tools/switch2_lp64_rewrite.py", game / "tools/lp64_rewrite.py"])
