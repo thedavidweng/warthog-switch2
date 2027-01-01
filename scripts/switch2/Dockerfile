@@ -99,8 +99,12 @@ RUN set -eux; \
     ninja -C /tmp/uam2/build-host install; \
     test -x /usr/local/bin/uam2
 
+# Pin libc to 0.2.189 for -Zbuild-std: libc 0.2.191 fails to compile for the horizon/newlib target.
 RUN set -eux; \
     sed -i 's|-exec cp {} "\$sysroot/lib/rustlib/\$tgt/lib/" +|-exec cp -t "$sysroot/lib/rustlib/$tgt/lib/" {} +|' /tmp/uam2/cross/rust/build-std-sysroot.sh; \
+    rust_src="$(rustc --print sysroot)/lib/rustlib/src/rust/library"; \
+    find "$rust_src" -name Cargo.toml -exec sed -i '/libc/s/version = "0\.2\.[0-9]*"/version = "=0.2.189"/g' {} +; \
+    python3 -c 'import pathlib, re; p = pathlib.Path("'"$rust_src"'/Cargo.lock"); t = p.read_text(); t2, n = re.subn(r"(name = \"libc\"\nversion = \")0\.2\.[0-9]+(\"\nsource = \"[^\"]+\"\nchecksum = \")[0-9a-f]+(\")", r"\g<1>0.2.189\g<2>3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2\g<3>", t, count=1); assert n == 1, "libc entry not found in rust-src Cargo.lock"; p.write_text(t2)'; \
     sed -i 's|#include "main/consts_exts.h"|#include <climits>\n#include "main/consts_exts.h"|' /tmp/uam2/subprojects/mesa/src/compiler/glsl/glsl_lexer.ll; \
     (cd /tmp/uam2 && DEVKITPRO=/opt/devkitpro ./cross/rust/build-std-sysroot.sh); \
     LIBCLANG_PATH=/usr/lib/llvm-22/lib meson setup /tmp/uam2/build-switch2 /tmp/uam2 \

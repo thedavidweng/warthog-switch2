@@ -844,6 +844,11 @@ float ui_overlay_hud_button(int button, float size, float x, float y, unsigned i
 	return ui_overlay_button(button, size, x, y, color);
 }
 
+float ui_overlay_prompt_button_size(int small)
+{
+	return small ? 14.0f : 18.0f;
+}
+
 float ui_overlay_hud_button_width(int button, float size)
 {
 	return ui_overlay_button_width(button, size);

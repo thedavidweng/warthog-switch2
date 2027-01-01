@@ -14,6 +14,9 @@ part away. They go when upstream gates its callers as it gates these.
 #include <stdio.h>
 #include <string.h>
 
+/* (Switch 2 answers these in switch2_headless_platform.c) */
+#ifndef __SWITCH2__
+
 /* ---------- Delta's device identity (port/linux/src/identity.c, out under
 HALO_CONSOLE_NO_DELTA_IDENTITY) */
 
@@ -141,6 +144,8 @@ int mcc_workshop_map_title(char const *level, const void *catalog_name, char con
 	(void)size;
 	return 0;
 }
+
+#endif
 
 /* ---------- Delta networks' issuer checks (identity.c, out under
 HALO_CONSOLE_NO_DELTA_IDENTITY, which networks.c calls) */
@@ -396,4 +401,104 @@ unsigned char forge_ai_tags_update(void)
 void game_engine_vehicle_home_forget(long object_index)
 {
 	(void)object_index;
+}
+
+/* ---------- the game files service's fetch (port/linux/src/delta_services/
+adapters/game_files_io.c, which this build leaves out with the rest of
+delta_services: browser.c's list thread asks it each round) */
+
+void delta_adapter_game_files_poll(void)
+{
+}
+
+/* (port/linux/src/delta_services/delta_content.c, also left out with
+delta_services: halo2_mode.c asks it for a join-refusal line) */
+int delta_content_refusal(int title, int verdict, unsigned long host, unsigned long mine, const char *map_title,
+	char *text, int size)
+{
+	(void)title;
+	(void)verdict;
+	(void)host;
+	(void)mine;
+	(void)map_title;
+	if (text && size > 0)
+		text[0] = '\0';
+	return 0;
+}
+
+int delta_title_current(void)
+{
+	return 0;
+}
+
+int delta_config_setting(int title, const char *playlist, const char *name, long long *value)
+{
+	(void)title;
+	(void)playlist;
+	(void)name;
+	(void)value;
+	return -1;
+}
+
+#ifndef __SWITCH2__
+/* (posix_browser.c defines these in the host on Switch 1, while browser.c and
+log_send.c call them from the guest; on Switch 2 both are in the same binary) */
+void network_player_asks_begin(void)
+{
+}
+
+void network_player_asks_end(void)
+{
+}
+#endif
+
+struct delta_appearance_look;
+
+const char *delta_appearance_field(int title, int index)
+{
+	(void)title;
+	(void)index;
+	return 0;
+}
+
+int delta_appearance_add(struct delta_appearance_look *look, const char *field, const char *value)
+{
+	(void)look;
+	(void)field;
+	(void)value;
+	return 0;
+}
+
+const char *delta_appearance_value(const struct delta_appearance_look *look, const char *field)
+{
+	(void)look;
+	(void)field;
+	return 0;
+}
+
+int delta_appearance_save_fields(char *fields, int size, const struct delta_appearance_look *look, long base_serial)
+{
+	(void)look;
+	(void)base_serial;
+	if (fields && size > 0)
+		fields[0] = '\0';
+	return 0;
+}
+
+int delta_appearance_answer(const char *text, int length, struct delta_appearance_look *looks, int most)
+{
+	(void)text;
+	(void)length;
+	(void)looks;
+	(void)most;
+	return 0;
+}
+
+int delta_appearance_decide(long synced, int edited, int local, const struct delta_appearance_look *site)
+{
+	(void)synced;
+	(void)edited;
+	(void)local;
+	(void)site;
+	return 0;
 }

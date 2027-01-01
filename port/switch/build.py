@@ -50,6 +50,16 @@ from tools.android_build import (ANDROID_API, EXPAT_SOURCES, GUEST_ABI_FLAGS, GU
                                  MUSL_EXCLUDE, MUSL_FILES, MUSL_SHA256, MUSL_THREAD_PREFIXES, MUSL_URL, MUSL_VERSION,
                                  SDL_COMMIT, SDL_TAG, SDL_URL, VARIADIC_PROTOTYPE_FILES, ZLIB_DEFINES, ZLIB_SOURCES,
                                  _find_ndk, ndk_toolchain)
+# (musl's copies elsewhere, each held to the same SHA-256, for when its own
+# site is down: the game's since ChupathingyCE/chupathingyce#2875; the same
+# two before it)
+try:
+    from tools.android_build import MUSL_MIRRORS
+except ImportError:
+    MUSL_MIRRORS = (
+        f"https://deb.debian.org/debian/pool/main/m/musl/musl_{MUSL_VERSION}.orig.tar.gz",
+        f"https://sources.buildroot.net/musl/musl-{MUSL_VERSION}.tar.gz",
+    )
 from tools.console_build import ConsolePort, console_defines
 from tools.embed_assets import FONT_LIST, PROMPT_ICONS, UI_FONT_FILES, hud_asset_inputs, hud_configure_inputs
 # (the game's prompt fonts for a few devices, the Steam pads' and the Wii U's,
@@ -148,8 +158,7 @@ def configure_inputs(port: ConsolePort) -> List[Path]:
     game = port.game
     return [port.path("host"), port.path("guest"), port.path("overrides"), port.path("host_imports.list"),
             port.path("uam.patch"),
-            game / "port" / "android" / "guest" / "runtime", game / "port" / "android" / "host_imports.list",
-            game / "port" / "linux" / "src", game / "port" / "linux" / "port.json",
+            game / "port" / "android" / "host_imports.list", game / "port" / "linux" / "port.json",
             *(game / path for path in hud_configure_inputs()),
             # (the game's commit, recorded in the guest's identity: tools/version.py)
             *commit_inputs()]
@@ -157,34 +166,33 @@ def configure_inputs(port: ConsolePort) -> List[Path]:
 
 # ---------- the downloads: musl and SDL3 (the Android build's, pinned the same), and UAM
 
-def _download_musl(archive: Path) -> None:
-    """Try a distribution mirror on transport failure, never on a bad digest."""
-    curl = ["curl", "-sSfL", "--connect-timeout", "15", "--max-time", "60", "-o", str(archive)]
-    url = MUSL_URL
-    try:
-        subprocess.run([*curl, url], check=True)
-    except subprocess.CalledProcessError:
-        url = f"https://sources.buildroot.net/musl/{archive.name}"
-        print(f"Retrying musl from {url}", file=sys.stderr)
-        subprocess.run([*curl, url], check=True)
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    if digest != MUSL_SHA256:
-        raise SystemExit(f"{url}: SHA-256 {digest}, not the pinned {MUSL_SHA256}")
-
-
 def fetch_third_party(third_party: Path) -> None:
     """Download musl and SDL3 into the build's third_party (configure time, once)."""
     musl_dir = third_party / f"musl-{MUSL_VERSION}"
     sdl_dir = third_party / "SDL3"
     third_party.mkdir(parents=True, exist_ok=True)
     if not musl_dir.is_dir():
-        print(f"Downloading {MUSL_URL}")
         archive = third_party / f"musl-{MUSL_VERSION}.tar.gz"
-        try:
-            _download_musl(archive)
-            subprocess.run(["tar", "xzf", archive.name], cwd=third_party, check=True)
-        finally:
-            archive.unlink(missing_ok=True)
+        # (musl's own site first, then its copies: the first one reached is
+        # used, and it must be the pinned file)
+        urls = (MUSL_URL,) + tuple(MUSL_MIRRORS)
+        for url in urls:
+            print(f"Downloading {url}")
+            try:
+                subprocess.run(["curl", "-sSfL", "--connect-timeout", "30", "--max-time", "300", "-o", str(archive),
+                                url], check=True)
+            except subprocess.CalledProcessError:
+                if url == urls[-1]:
+                    raise
+                print(f"{url} could not be reached: trying the next copy", file=sys.stderr)
+                continue
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            if digest != MUSL_SHA256:
+                archive.unlink()
+                raise SystemExit(f"{url}: SHA-256 {digest}, not the pinned {MUSL_SHA256}")
+            break
+        subprocess.run(["tar", "xzf", archive.name], cwd=third_party, check=True)
+        archive.unlink()
     if not sdl_dir.is_dir():
         print(f"Cloning SDL3 {SDL_TAG}")
         subprocess.run(["git", "clone", "-q", "--depth", "1", "--branch", SDL_TAG, SDL_URL, str(sdl_dir)], check=True)
@@ -744,8 +752,11 @@ def generate(n: Writer, sln: Any, port: ConsolePort) -> None:
             objects.append(guest_object(override, f"{cflags} -iquote {_quote(source.parent)}", "overrides"))
             continue
         objects.append(guest_object(source, cflags))
-    for source in sorted(port_game_dir.glob("*.c")):
-        override = override_of(source, f"port/linux/game/{source.name}")
+    # (the game's units by their set in its module manifest, tools/modules.txt,
+    # wherever they are: the port's game units, port/linux/game's; an
+    # override mirrors the unit's path in the game)
+    for source in port.console_units("port-game"):
+        override = override_of(source, port.game_relative(source))
         objects.append(guest_object(override or source, game_cflags, "overrides" if override else ""))
     for name in sorted(additions):
         overrides_left.remove(name)
@@ -772,17 +783,18 @@ def generate(n: Writer, sln: Any, port: ConsolePort) -> None:
     ])
     # (the overlay's fonts are plain C, drawn in the guest: stb_truetype)
     guest_posix = {"posix_ui_font.c": f"-I{STB_DIR}"}
-    # the other posix_*.c run in the host
-    for source in sorted((LINUX_DIR / "src").glob("*.c")):
+    # the other posix_*.c (the manifest's host-abi units) run in the host
+    modules = port.manifest()
+    for source in port.console_units("platform"):
         if source.name in guest_posix:
             objects.append(guest_object(source, f"{platform_cflags} {guest_posix[source.name]}"))
             continue
-        if source.name.startswith("posix_") or source.name in GUEST_HOST_ONLY or source.name in OPENGL_ONLY:
+        if modules.has(source, "host-abi") or source.name in GUEST_HOST_ONLY or source.name in OPENGL_ONLY:
             continue
         # (an override first: a unit of the version's, port_config.c among
         # them since the game's tools/version.py named it, is overridden with
         # the version's defines too, not built from the game's file)
-        override = override_of(source, f"port/linux/src/{source.name}")
+        override = override_of(source, port.game_relative(source))
         version_cflags = ""
         if source.name in VERSION_SOURCES:
             # (the game's version, channel and commit, as Android's guest has
@@ -837,10 +849,13 @@ def generate(n: Writer, sln: Any, port: ConsolePort) -> None:
         f"-I{runtime_dir}", f"-I{ANDROID_DIR}/include", f"-I{LINUX_DIR}/src",
         f"-I{SDL_DIR}/include", f"-I{gl_include}", *libc_includes,
     ])
-    for source in sorted(runtime_dir.glob("*.c")):
-        if source.name in ("guest_thread.c", "guest_start.c"):
+    # (the guest runtime's units, the manifest's android-guest set: those
+    # tagged runtime-internal see musl's insides, platform-flags the platform
+    # layer's flags)
+    for source in port.console_units("android-guest"):
+        if modules.has(source, "runtime-internal"):
             objects.append(guest_object(source, runtime_internal_cflags))
-        elif source.name == "guest_memory_watch.c":
+        elif modules.has(source, "platform-flags"):
             objects.append(guest_object(source, platform_cflags))
         else:
             objects.append(guest_object(source, runtime_cflags))
@@ -919,16 +934,20 @@ def generate(n: Writer, sln: Any, port: ConsolePort) -> None:
     else:
         host_sources = [source for source in host_sources if source.name != "host_dk_compiler_stub.c"]
     host_sources += [
-        LINUX_DIR / "src" / "posix_files.c",
+        modules.find("posix_files.c"),
         TOML_DIR / "tomlc17.c",
     ]
+    # the self-updater's check of a release's signed list of its files
+    # (host_update_list.c): Ed25519, the game's Monocypher
+    monocypher_sources = [MONOCYPHER_DIR / name for name in ("monocypher.c", "monocypher-ed25519.c")]
+    host_sources += monocypher_sources
     # the port's zlib (inflate only, its names z_), for the high-res HUD's
     # PNGs, which the host decodes as a map loads (host_dk_hud.c)
     zlib_sources = [ZLIB_DIR / name for name in ZLIB_SOURCES]
     host_sources += zlib_sources
     # internet play's UPnP: posix_upnp.c with the port's miniupnpc, as the
     # desktop's (the library's own warnings are not ours)
-    upnp_sources = [LINUX_DIR / "src" / "posix_upnp.c", *sorted((MINIUPNPC_DIR / "src").glob("*.c"))]
+    upnp_sources = [modules.find("posix_upnp.c"), *sorted((MINIUPNPC_DIR / "src").glob("*.c"))]
     host_sources += upnp_sources
     upnp_cflags = " ".join([host_cflags, f"-I{MINIUPNPC_DIR / 'include'}", f"-I{MINIUPNPC_DIR / 'src'}",
                             *MINIUPNPC_DEFINES,
@@ -944,7 +963,7 @@ def generate(n: Writer, sln: Any, port: ConsolePort) -> None:
     # is the console's random service (host_tls.c's mbedtls_hardware_poll),
     # and its millisecond clock the console's monotonic one (mbedtls_ms_time,
     # the same file), which the library's own platform sources know nothing of
-    browser_sources = [LINUX_DIR / "src" / "posix_browser.c", *sorted((MBEDTLS_DIR / "library").glob("*.c"))]
+    browser_sources = [modules.find("posix_browser.c"), *sorted((MBEDTLS_DIR / "library").glob("*.c"))]
     host_sources += browser_sources
     # (the bundled Mbed TLS's headers before the host's include paths: the
     # devkitPro image's portlibs carry an older Mbed TLS of their own, which
@@ -966,6 +985,8 @@ def generate(n: Writer, sln: Any, port: ConsolePort) -> None:
             cflags = f'{host_cflags} -DHOST_DK_UAM_COMMIT=\\"{UAM_COMMIT[:12]}\\"'
         if source in zlib_sources:
             cflags = " ".join([host_cflags, f"-I{ZLIB_DIR}", *ZLIB_DEFINES])
+        if source in monocypher_sources or source.name == "host_update_list.c":
+            cflags = f"{host_cflags} -I{MONOCYPHER_DIR}"
         if source in upnp_sources:
             cflags = upnp_cflags + (" -w" if source.name != "posix_upnp.c" else "")
         if source.name == "host_dk_hud.c":
@@ -1055,7 +1076,7 @@ def generate(n: Writer, sln: Any, port: ConsolePort) -> None:
     # the game's platform layer (see the guard in xiso.c; host_extractor.h
     # declares the folder functions it calls past platform_log).
     extractor = host_obj_dir / "xiso.c.o"
-    n.build(outputs=extractor, rule="switch_host_cc", inputs=LINUX_DIR / "src" / "xiso.c",
+    n.build(outputs=extractor, rule="switch_host_cc", inputs=modules.find("xiso.c"),
             variables={"cflags": f"{host_cflags} -DHALO_EXTRACTOR_STANDALONE "
                                  f"-include {_quote(PORT_DIR / 'host' / 'host_extractor.h')}"},
             implicit=[syscall_h, PORT_DIR / "host" / "host_extractor.h"])
@@ -1070,7 +1091,7 @@ def generate(n: Writer, sln: Any, port: ConsolePort) -> None:
         command=f"$switch_host_cc -c {host_arch} -I{_quote(game)} -o $out $in",
         description="SWITCH HOST AS $out",
     )
-    ui_assets = [game / "port" / "assets" / "fonts" / "CyborgInterfaceGothic-Regular.ttf",
+    ui_assets = [game / "port" / "assets" / "fonts" / "ChupathingyTitles-Regular.ttf",
                  game / "port" / "assets" / "fonts" / "Overpass-750.ttf", PORT_DIR / "art" / "menu_panel.svg"]
     for source in sorted((PORT_DIR / "host").glob("*.S")):
         obj = host_obj_dir / (source.name + ".o")

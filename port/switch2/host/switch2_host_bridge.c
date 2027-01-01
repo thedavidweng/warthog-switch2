@@ -122,9 +122,13 @@ int host_sdl_open_url(const char *url)
 int launcher_welcome(char *destination, unsigned int size)
 { (void)destination; (void)size; return 0; }
 void launcher_open_on_maps(void) {}
+void launcher_open_on_maps_saying(const char *status) { (void)status; }
 void launcher_at_start(void) {}
 int launcher_restart_to_setup(void) { return 0; }
 int updater_gamescope(void) { return 0; }
+/* (updater.c is left out: nothing to prepare, and no launcher manages this build) */
+int updater_prepare(void) { return 0; }
+int updater_launcher_managed(void) { return 0; }
 void updater_poll(void) {}
 int posix_crash_install(const char *a, const char *b, const char *c, const char *d)
 { (void)a; (void)b; (void)c; (void)d; return 0; }

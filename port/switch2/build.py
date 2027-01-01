@@ -367,7 +367,7 @@ def generate(n: Writer, sln: Any, port: ConsolePort) -> None:
                  " -Wl,-u,host_dk_shader_find -Wl,-u,host_dk_compile_glsl"
                  " -Wl,--gc-sections -Wl,--wrap=sdl2_host_SDL_VideoInit"
                  " -Wl,--wrap=sdl2_host_SDL_VideoQuit"
-                 " -Wl,--wrap=hidInitializeTouchScreen -lstdc++ -Wl,-Map,$out.map"),
+                 " -Wl,--wrap=hidInitializeTouchScreen -Wl,--wrap=open -Wl,--wrap=close -lstdc++ -Wl,-Map,$out.map"),
         description="SWITCH2 ENGINE LINK $out",
     )
     n.build(outputs=elf, rule="switch2_engine_link", inputs=[*objects, game_archive, platform_archive, sdl2_host])

@@ -11,7 +11,7 @@ HOST = ROOT / "port/switch2/host"
 
 class ControllerInputTest(unittest.TestCase):
     def test_gyro_follows_the_last_used_shared_pad_in_solo_play(self):
-        source = (ROOT / "port/switch2/overrides/port/linux/src/xinput_sdl.c").read_text()
+        source = (ROOT / "port/switch2/overrides/port/common/input/host/xinput_sdl.c").read_text()
         selector = source[source.index("static SDL_Gamepad *gyro_gamepad("):
                           source.index("/* (read again when the settings change) */", source.index(
                               "static SDL_Gamepad *gyro_gamepad("))]

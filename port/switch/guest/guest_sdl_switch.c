@@ -74,6 +74,13 @@ float SDL_GetFloatProperty(SDL_PropertiesID props, const char *name, float defau
 	return default_value;
 }
 
+Sint64 SDL_GetNumberProperty(SDL_PropertiesID props, const char *name, Sint64 default_value)
+{
+	(void)props;
+	(void)name;
+	return default_value;
+}
+
 int SDL_GetVersion(void)
 {
 	return SDL_VERSION;
@@ -312,5 +319,174 @@ void *dlsym(void *handle, const char *name)
 {
 	(void)handle;
 	(void)name;
+	return NULL;
+}
+
+/* ---------- strings and microphones (xinput_sdl.c's key names; Audio
+Setup's Microphone row and voice chat, dsound_sdl.c and voice.c) */
+
+#ifndef __SWITCH2__
+/* (Switch 2's bridge answers SDL_strcasecmp) */
+int SDL_strcasecmp(const char *first, const char *second)
+{
+	unsigned char a, b;
+
+	do
+	{
+		a = (unsigned char)*first++;
+		b = (unsigned char)*second++;
+		if (a >= 'A' && a <= 'Z')
+			a += 'a' - 'A';
+		if (b >= 'A' && b <= 'Z')
+			b += 'a' - 'A';
+	} while (a && a == b);
+	return (int)a - (int)b;
+}
+#endif
+
+/* (no microphones listed: the default, which the Switch's guest does not
+open) */
+SDL_AudioDeviceID *SDL_GetAudioRecordingDevices(int *count)
+{
+	SDL_AudioDeviceID *result = malloc(sizeof(SDL_AudioDeviceID));
+
+	if (result)
+		result[0] = 0;
+	if (count)
+		*count = 0;
+	return result;
+}
+
+/* ---------- additional SDL3 calls added after Android moved to native64
+(sdl_platform.c, xinput_sdl.c) */
+
+#ifndef __SWITCH2__
+Uint64 SDL_GetTicksNS(void)
+{
+	return SDL_GetTicks() * 1000000ULL;
+}
+
+bool SDL_GetWindowRelativeMouseMode(SDL_Window *window)
+{
+	(void)window;
+	return false;
+}
+
+bool SDL_TextInputActive(SDL_Window *window)
+{
+	(void)window;
+	return false;
+}
+
+bool SDL_StopTextInput(SDL_Window *window)
+{
+	(void)window;
+	return true;
+}
+
+bool SDL_StartTextInputWithProperties(SDL_Window *window, SDL_PropertiesID props)
+{
+	(void)window;
+	(void)props;
+	return false;
+}
+
+bool SDL_IsJoystickVirtual(SDL_JoystickID instance_id)
+{
+	(void)instance_id;
+	return false;
+}
+
+const char *SDL_GetGamepadName(SDL_Gamepad *gamepad)
+{
+	(void)gamepad;
+	return NULL;
+}
+#endif
+
+bool SDL_GetWindowMouseGrab(SDL_Window *window)
+{
+	(void)window;
+	return false;
+}
+
+const bool *SDL_GetKeyboardState(int *numkeys)
+{
+	static const bool keys[SDL_SCANCODE_COUNT];
+
+	if (numkeys)
+		*numkeys = SDL_SCANCODE_COUNT;
+	return keys;
+}
+
+SDL_MouseButtonFlags SDL_GetMouseState(float *x, float *y)
+{
+	if (x)
+		*x = 0.0f;
+	if (y)
+		*y = 0.0f;
+	return 0;
+}
+
+void SDL_FlushEvents(Uint32 minType, Uint32 maxType)
+{
+	(void)minType;
+	(void)maxType;
+}
+
+SDL_PropertiesID SDL_CreateProperties(void)
+{
+	return 0;
+}
+
+bool SDL_SetNumberProperty(SDL_PropertiesID props, const char *name, Sint64 value)
+{
+	(void)props;
+	(void)name;
+	(void)value;
+	return false;
+}
+
+bool SDL_SetBooleanProperty(SDL_PropertiesID props, const char *name, bool value)
+{
+	(void)props;
+	(void)name;
+	(void)value;
+	return false;
+}
+
+void SDL_DestroyProperties(SDL_PropertiesID props)
+{
+	(void)props;
+}
+
+bool SDL_ScreenKeyboardShown(SDL_Window *window)
+{
+	(void)window;
+	return false;
+}
+
+SDL_Joystick *SDL_GetGamepadJoystick(SDL_Gamepad *gamepad)
+{
+	(void)gamepad;
+	return NULL;
+}
+
+int SDL_GetNumJoystickButtons(SDL_Joystick *joystick)
+{
+	(void)joystick;
+	return 0;
+}
+
+bool SDL_GetJoystickButton(SDL_Joystick *joystick, int button)
+{
+	(void)joystick;
+	(void)button;
+	return false;
+}
+
+const char *SDL_GetGamepadPath(SDL_Gamepad *gamepad)
+{
+	(void)gamepad;
 	return NULL;
 }

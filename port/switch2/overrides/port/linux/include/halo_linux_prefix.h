@@ -153,6 +153,7 @@ float fabsf(float);
 float ceilf(float);
 float floorf(float);
 float roundf(float);
+#include "switch2_c99_math.h"
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -248,5 +249,8 @@ platform layer includes the XDK headers itself, via platform.h. */
 /* ---------- MSVC built-in types */
 
 #include <stddef.h>
+
+/* port: the engine's calls into Halo 2 mode, nothing without it */
+#include "halo2_hooks.h"
 
 #endif /* __HALO_LINUX_PREFIX_H */

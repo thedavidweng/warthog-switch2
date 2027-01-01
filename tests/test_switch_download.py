@@ -52,7 +52,7 @@ class SwitchDownloadTests(unittest.TestCase):
 
     def test_timeout_uses_same_archive_from_mirror(self):
         self.download(None, b"pinned")
-        self.assertEqual(self.urls, [build.MUSL_URL, f"https://sources.buildroot.net/musl/{self.archive_name}"])
+        self.assertEqual(self.urls, [build.MUSL_URL, build.MUSL_MIRRORS[0]])
         self.assertTrue(self.extracted)
 
     def test_checksum_failure_never_retries_or_extracts(self):
@@ -62,8 +62,9 @@ class SwitchDownloadTests(unittest.TestCase):
             self.assertFalse(self.extracted)
             self.assertFalse((self.root / self.archive_name).exists())
 
-    def test_both_downloads_failed(self):
+    def test_all_downloads_failed(self):
+        urls = (build.MUSL_URL, *build.MUSL_MIRRORS)
         with self.assertRaises(subprocess.CalledProcessError):
-            self.download(None, None)
-        self.assertEqual(len(self.urls), 2)
+            self.download(*([None] * len(urls)))
+        self.assertEqual(self.urls, list(urls))
         self.assertFalse(self.extracted)

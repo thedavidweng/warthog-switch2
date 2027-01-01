@@ -235,6 +235,13 @@ int posix_socket_last_error(void)
 	return last_error;
 }
 
+/* (the desktop's test games moved to other ports on one machine: a console
+has its own ports) */
+void posix_socket_set_port_base(int base)
+{
+	(void)base;
+}
+
 /* The sockets open through these calls (posix_socket and posix_socket_accept,
 less posix_socket_close; libnx's resolver, nxlink and miniupnpc open theirs
 directly, and are not counted), and the most open at once: each new most
@@ -1670,3 +1677,13 @@ void posix_hmac_sha1(const void *key, int key_size, const void *data, int size, 
 {
 	hmacSha1CalculateMac(digest, key, (size_t)key_size, data, (size_t)size);
 }
+
+#ifndef __SWITCH2__
+/* (posix_browser.c asks port_config.c's network_online_allowed(), which
+lives in the guest on Switch 1; on Switch 2 port_config.c is linked into the
+same executable and defines it directly) */
+int network_online_allowed(void)
+{
+	return 1;
+}
+#endif

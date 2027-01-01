@@ -21,16 +21,34 @@ Settings are named "section.key", as in the file: "display.vsync".
 int config_boolean(const char *name);
 /* whether config.toml has been read (the settings above read it first) */
 int config_loaded_yet(void);
+/* this run reads the settings and writes none: a missing config.toml is not
+made, nor an old one completed, and config_write changes nothing on the
+disk (the dedicated server's --version, cmd and token, which only print or
+ask the running server: server_platform.c) */
+void config_read_only(void);
 long config_integer(const char *name);
 double config_real(const char *name);
 /* never NULL; "" when unset */
 const char *config_string(const char *name);
+/* (Halo 2 and Halo 3 modes) the setting whose keys are in force for one of
+[controls]' actions in a game (0 Halo, 2 Halo 2, 3 Halo 3): the game's own
+table's ("controls_halo2.jump" for "controls.jump") when it names any, else
+[controls]' own */
+const char *config_game_binding(int game, const char *setting);
 /* sets a setting from its value as text ("true", "60", "1.5", "all"), and
 writes it into config.toml (only its line changes); 1 on success */
 int config_write(const char *name, const char *value);
 /* called after display.renderer is written, whatever its value (the game's
 renderer record, sdl_platform.c); NULL in builds without one */
 extern void (*config_renderer_written)(void);
+/* (Windows: whether the GPU Direct3D starts on is NVIDIA's, d3d8_bgfx.inl;
+NULL in builds without one) */
+extern int (*config_renderer_nvidia)(void);
+/* display.renderer as it draws: "d3d11" on an NVIDIA card while the setting
+follows the default "d3d12" and display.vulkan_blocklist is on (#4712),
+otherwise its value. The RENDERER row shows this, and a pick of "d3d12"
+there is written, so it is chosen */
+const char *config_renderer_shown(void);
 int config_write_boolean(const char *name, int value);
 /* a setting set from its value as config.toml writes it ("true", "4096", "\"900\""); 0, with why in error, for
 no such setting or a value not of its type */
@@ -38,9 +56,20 @@ int config_set_text(const char *name, const char *value, char *error, size_t err
 /* the index'th setting, if it is a boolean this platform has: 1 with its name and value, 0 for one that is not, -1
 past the last */
 int config_boolean_setting(unsigned index, const char **name, int *value);
+
 /* sets a setting for this run only, as its environment variable does
 (config.toml is not changed); 1 on success */
 int config_set(const char *name, const char *value);
+/* a title's value for a setting this session (title_overrides.c): read in
+place of the player's until config_override_clear, never written to
+config.toml, and the player's own value (written by config_write meanwhile
+or not) back once it is cleared. note is what the setting's row says while
+it stands (kept, not copied). 1 on success */
+int config_override(const char *name, const char *value, const char *note);
+void config_override_clear(const char *name);
+/* the note of a setting's override while one stands ("" with none given),
+else NULL */
+const char *config_override_note(const char *name);
 /* a setting's value as text ("true", "60", "1.5", "all"); 0 if there is no
 such setting */
 int config_text(const char *name, char *text, size_t size);
@@ -86,6 +115,14 @@ build (tools/version.py). OpenGL (OpenGL ES on the phone) is one choice away
 and the last fallback. The 32-bit builds keep OpenGL */
 #if defined(HALO_BGFX) && (defined(HALO_64BIT) || defined(HALO_BGFX_TESTER)) && !defined(HALO_BGFX_DEFAULT)
 #define HALO_BGFX_DEFAULT
+#endif
+/* on Windows that default is Direct3D 12 (display.renderer = "d3d12", 0.9.3):
+Direct3D 11 draws the world black on some GPUs (game issue #2205), and
+Vulkan is missing or bad on others. "bgfx" there is Vulkan, chosen on the
+RENDERER row. tools/test_port_config.py defines it on its own to check a
+Windows build's defaults */
+#if defined(HALO_BGFX_DEFAULT) && defined(_WIN32) && !defined(HALO_BGFX_D3D12_DEFAULT)
+#define HALO_BGFX_D3D12_DEFAULT
 #endif
 /* the Mac's one question about Metal (#2028): 0.9.1's setup screen offered
 it as METAL, with no testing mark, so players who chose it are still on
@@ -185,6 +222,9 @@ const char *config_launcher_mode_named(void);
 /* whether the player answered how to start (launcher.mode set, or an
 older file's launcher.mode_choice) */
 int config_launcher_mode_answered(void);
+/* whether the player chose "ask each time" (launcher.mode written "ask"),
+not only left it at its default */
+int config_launcher_mode_asks_chosen(void);
 /* a choice made ("ask", or a mode's id): launcher.mode written, and an
 older file's launcher.mode_choice commented out where it is (nothing
 added); and with a mode, its launcher.default_mode too. Whether it was
@@ -307,5 +347,23 @@ const char *config_setting_word(const char *name, int index);
 /* a setting back to its default: its line in config.toml commented out, so
 that it follows the version's default again; 1 on success */
 int config_reset(const char *name);
+
+/* ---------- the console's setting command (source/main/console.c) */
+
+/* what a line the command says is: plain output, a note, a refusal */
+enum
+{
+	CONFIG_SAY_OUTPUT,
+	CONFIG_SAY_NOTE,
+	CONFIG_SAY_ERROR,
+};
+
+/* "setting <key> [<value>]", arguments being what follows the word: with
+a value, the setting set as config.toml would set it and written there,
+then said; without one, said with its default; with nothing, or a key's
+start, the settings whose names start so listed. A key that is none is
+refused in a plain line. network_game: a network game is on, whose holds
+the command says of a setting it holds. Each line goes to say */
+void config_console_command(const char *arguments, int network_game, void (*say)(int kind, const char *text));
 
 #endif
