@@ -74,6 +74,13 @@ float SDL_GetFloatProperty(SDL_PropertiesID props, const char *name, float defau
 	return default_value;
 }
 
+Sint64 SDL_GetNumberProperty(SDL_PropertiesID props, const char *name, Sint64 default_value)
+{
+	(void)props;
+	(void)name;
+	return default_value;
+}
+
 int SDL_GetVersion(void)
 {
 	return SDL_VERSION;
@@ -318,6 +325,8 @@ void *dlsym(void *handle, const char *name)
 /* ---------- strings and microphones (xinput_sdl.c's key names; Audio
 Setup's Microphone row and voice chat, dsound_sdl.c and voice.c) */
 
+#ifndef __SWITCH2__
+/* (Switch 2's bridge answers SDL_strcasecmp) */
 int SDL_strcasecmp(const char *first, const char *second)
 {
 	unsigned char a, b;
@@ -333,6 +342,7 @@ int SDL_strcasecmp(const char *first, const char *second)
 	} while (a && a == b);
 	return (int)a - (int)b;
 }
+#endif
 
 /* (no microphones listed: the default, which the Switch's guest does not
 open) */

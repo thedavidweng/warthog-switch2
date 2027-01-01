@@ -14,6 +14,9 @@ part away. They go when upstream gates its callers as it gates these.
 #include <stdio.h>
 #include <string.h>
 
+/* (Switch 2 answers these in switch2_headless_platform.c) */
+#ifndef __SWITCH2__
+
 /* ---------- Delta's device identity (port/linux/src/identity.c, out under
 HALO_CONSOLE_NO_DELTA_IDENTITY) */
 
@@ -141,6 +144,8 @@ int mcc_workshop_map_title(char const *level, const void *catalog_name, char con
 	(void)size;
 	return 0;
 }
+
+#endif
 
 /* ---------- Delta networks' issuer checks (identity.c, out under
 HALO_CONSOLE_NO_DELTA_IDENTITY, which networks.c calls) */
