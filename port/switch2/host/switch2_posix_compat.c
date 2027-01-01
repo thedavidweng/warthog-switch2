@@ -23,14 +23,27 @@ static pthread_mutex_t fd_path_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct { int fd; char path[FD_PATH_SIZE]; } fd_paths[FD_PATHS];
 
 int __real_open(const char *path, int flags, ...);
+static int path_is_absolute(const char *path);
 int __real_close(int fd);
 
 static void remember_fd_path(int fd, const char *path)
 {
 	int index, slot = -1;
+	struct stat st;
+	char stored[FD_PATH_SIZE];
+	char cwd[FD_PATH_SIZE];
 
 	if (fd < 0 || !path)
 		return;
+	/* (only a folder is opened from, so only folders are remembered) */
+	if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode))
+		return;
+	if (path_is_absolute(path))
+		snprintf(stored, sizeof(stored), "%s", path);
+	else if (getcwd(cwd, sizeof(cwd)))
+		snprintf(stored, sizeof(stored), "%s/%s", cwd, path);
+	else
+		snprintf(stored, sizeof(stored), "%s", path);
 	pthread_mutex_lock(&fd_path_lock);
 	for (index = 0; index < FD_PATHS; index++)
 	{
@@ -45,20 +58,18 @@ static void remember_fd_path(int fd, const char *path)
 	if (slot >= 0)
 	{
 		fd_paths[slot].fd = fd;
-		snprintf(fd_paths[slot].path, sizeof(fd_paths[slot].path), "%s", path);
+		snprintf(fd_paths[slot].path, sizeof(fd_paths[slot].path), "%s", stored);
 	}
 	pthread_mutex_unlock(&fd_path_lock);
 }
 
-static void forget_fd_path(int fd)
+static void forget_fd_path_locked(int fd)
 {
 	int index;
 
-	pthread_mutex_lock(&fd_path_lock);
 	for (index = 0; index < FD_PATHS; index++)
 		if (fd_paths[index].path[0] && fd_paths[index].fd == fd)
 			fd_paths[index].path[0] = 0;
-	pthread_mutex_unlock(&fd_path_lock);
 }
 
 int __wrap_open(const char *path, int flags, ...)
@@ -82,10 +93,15 @@ int __wrap_open(const char *path, int flags, ...)
 
 int __wrap_close(int fd)
 {
-	int result = __real_close(fd);
+	int result;
 
+	/* (the record goes with the descriptor, before another thread can open
+	and be given the same number) */
+	pthread_mutex_lock(&fd_path_lock);
+	result = __real_close(fd);
 	if (result == 0)
-		forget_fd_path(fd);
+		forget_fd_path_locked(fd);
+	pthread_mutex_unlock(&fd_path_lock);
 	return result;
 }
 
@@ -287,7 +303,7 @@ int renameat(int old_dirfd, const char *old_path, int new_dirfd, const char *new
 	if (resolve_at(new_dirfd, new_path, to, sizeof(to)) != 0)
 		return -1;
 	result = rename(from, to);
-	if (result != 0 && stat(from, &old_information) == 0 && S_ISREG(old_information.st_mode) &&
+	if (result != 0 && errno == EEXIST && stat(from, &old_information) == 0 && S_ISREG(old_information.st_mode) &&
 		stat(to, &new_information) == 0 && S_ISREG(new_information.st_mode) &&
 		unlink(to) == 0)
 	{
