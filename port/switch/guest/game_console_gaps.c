@@ -420,3 +420,29 @@ int delta_content_refusal(int title, int verdict, unsigned long host, unsigned l
 		text[0] = '\0';
 	return 0;
 }
+
+int delta_title_current(void)
+{
+	return 0;
+}
+
+int delta_config_setting(int title, const char *playlist, const char *name, long long *value)
+{
+	(void)title;
+	(void)playlist;
+	(void)name;
+	(void)value;
+	return -1;
+}
+
+#ifndef __SWITCH2__
+/* (posix_browser.c defines these in the host on Switch 1, while browser.c and
+log_send.c call them from the guest; on Switch 2 both are in the same binary) */
+void network_player_asks_begin(void)
+{
+}
+
+void network_player_asks_end(void)
+{
+}
+#endif

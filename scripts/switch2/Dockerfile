@@ -103,8 +103,8 @@ RUN set -eux; \
 RUN set -eux; \
     sed -i 's|-exec cp {} "\$sysroot/lib/rustlib/\$tgt/lib/" +|-exec cp -t "$sysroot/lib/rustlib/$tgt/lib/" {} +|' /tmp/uam2/cross/rust/build-std-sysroot.sh; \
     rust_src="$(rustc --print sysroot)/lib/rustlib/src/rust/library"; \
-    sed -i 's/libc = { version = "0\.2\.19[0-9]"/libc = { version = "0.2.189"/' "$rust_src/std/Cargo.toml"; \
-    cargo update --manifest-path "$rust_src/Cargo.toml" -p libc --precise 0.2.189; \
+    find "$rust_src" -name Cargo.toml -exec sed -i '/libc/s/version = "0\.2\.[0-9]*"/version = "=0.2.189"/g' {} +; \
+    rm -f "$rust_src/Cargo.lock"; \
     sed -i 's|#include "main/consts_exts.h"|#include <climits>\n#include "main/consts_exts.h"|' /tmp/uam2/subprojects/mesa/src/compiler/glsl/glsl_lexer.ll; \
     (cd /tmp/uam2 && DEVKITPRO=/opt/devkitpro ./cross/rust/build-std-sysroot.sh); \
     LIBCLANG_PATH=/usr/lib/llvm-22/lib meson setup /tmp/uam2/build-switch2 /tmp/uam2 \
