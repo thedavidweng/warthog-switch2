@@ -657,3 +657,9 @@ void SDL_ShowOpenFileDialog(SDL_DialogFileCallback cb, void *u, SDL_Window *w, c
 	(void)w; (void)f; (void)n; (void)p; (void)many;
 	if (cb) cb(u, NULL, -1);
 }
+
+bool SDL_IsJoystickVirtual(SDL_JoystickID instance_id)
+{
+	(void)instance_id;
+	return false;
+}

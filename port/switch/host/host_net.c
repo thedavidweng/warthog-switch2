@@ -1677,3 +1677,13 @@ void posix_hmac_sha1(const void *key, int key_size, const void *data, int size, 
 {
 	hmacSha1CalculateMac(digest, key, (size_t)key_size, data, (size_t)size);
 }
+
+#ifndef __SWITCH2__
+/* (posix_browser.c asks port_config.c's network_online_allowed(), which
+lives in the guest on Switch 1; on Switch 2 port_config.c is linked into the
+same executable and defines it directly) */
+int network_online_allowed(void)
+{
+	return 1;
+}
+#endif

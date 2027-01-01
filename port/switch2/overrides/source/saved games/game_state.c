@@ -1183,14 +1183,13 @@ boolean game_state_image_accept(
 {
 	long index;
 
+	void const *saved_base;
+
 	if (size != GAME_STATE_SIZE)
 		return game_state_image_refuse("the image", "is of another size");
-	{
-		void const *saved_base = game_state_header_get_base(game_state_image_pointer(image, game_state_globals.header));
-
-		if (saved_base && saved_base != game_state_globals.base_address)
-			game_state_image_rebase(image, saved_base);
-	}
+	saved_base = game_state_header_get_base(game_state_image_pointer(image, game_state_globals.header));
+	if (saved_base && saved_base != game_state_globals.base_address)
+		game_state_image_rebase(image, saved_base);
 	if (!game_state_image_relocate_native_pointers(image))
 		return game_state_image_refuse("the image", "contains a native pointer outside its image");
 	for (index = 0; index < game_state_allocation_count; index++)
